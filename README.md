@@ -8,6 +8,7 @@
 - Постановка команды `email.send` в RabbitMQ.
 - Асинхронная отправка email через lightweight worker без Celery.
 - Retry и DLQ для неуспешной доставки.
+- Хранение версий email-шаблонов и статусов доставок в PostgreSQL.
 - Публикация статусов уведомлений в Kafka.
 - Базовый health check.
 
@@ -59,15 +60,18 @@ Content-Type: application/json
 
 Если RabbitMQ недоступен, API вернет `503`. Если SMTP недоступен, worker выполнит retry и затем отправит команду в DLQ `oms4.email.send.dlq`.
 
+PostgreSQL хранит версии email-шаблона email.default и записи доставок. API берет тему и текст письма из запроса. Проверка токена через OMS1 для email API и внутренних команд пока не реализована.
+
 ## Kafka events
 
-- `notification.email_status` - статус email: `queued`, `sent`, `failed`.
+- `notification.email_status` - статусы queued, sent, failed, retry и dlq.
 
 Consumer:
 
-- `operations.shift.status_changed` - изменение статуса смены; `OMS4` принимает решение о необходимости уведомления и обеспечивает идемпотентность по `event_id`.
+- `operations.shift.status_changed` - OMS4 решает, нужно ли уведомление; дубли проверяет по `event_id`.
 
-Ошибки обработки `operations.shift.status_changed` сохраняются в `problem_events`. Технические ошибки проходят RabbitMQ DLX/TTL retry: 5 минут, 15 минут, 1 час. После неуспешной попытки через 1 час событие переходит в `manual_review`. Бизнес-ошибки переходят в `pending`, ошибки контракта - в `dlq`.
+Ошибки обработки operations.shift.status_changed сохраняются в problem_events; технические повторы идут через RabbitMQ.
+
 
 ## RabbitMQ queues
 
@@ -185,10 +189,11 @@ docker run --rm -p 8004:8000 -e SMTP_HOST=host.docker.internal -e SMTP_PORT=1025
 ```bash
 kubectl apply -f ../platform/k8s/namespace.yaml
 kubectl apply -f ../platform/k8s/rabbitmq-dev.yaml
-copy k8s\secret.example.yaml k8s\secret.yaml
-kubectl apply -f k8s/
+kubectl apply -f k8s/configmap.yaml -f k8s/postgres.yaml -f k8s/deployment.yaml -f k8s/service.yaml
 kubectl -n oms port-forward svc/oms4 8004:80
 ```
+
+Перед применением `deployment.yaml` создать `oms4-secret` из `.env.k8s.oms1` по инструкции `platform/docs/K8S_FULL_SETUP.md`.
 
 После port-forward встроенный Swagger UI OMS4 доступен по адресу:
 
