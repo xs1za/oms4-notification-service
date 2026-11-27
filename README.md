@@ -1,4 +1,4 @@
-# OMS4 Notification Service
+# OMS4 notification service
 
 `OMS4` - микросервис информирования пользователей системы. Начальная реализация поддерживает один канал: email.
 
@@ -153,7 +153,8 @@ http://localhost:8004/docs
 Это Swagger только текущего сервиса OMS4. Общая Swagger UI страница для единой спецификации `platform/contracts/openapi_oms_microservices.json` запускается отдельно из корня проекта и открывается без `/docs`:
 
 ```powershell
-docker run --rm `
+docker rm -f oms-swagger-ui 2>$null
+docker run -d --rm `
   --name oms-swagger-ui `
   -p 8088:8080 `
   -e SWAGGER_JSON=/spec/platform/contracts/openapi_oms_microservices.json `
@@ -171,7 +172,7 @@ MailHog UI, если MailHog запущен локально командой в
 http://localhost:8025
 ```
 
-Через Ingress сервис доступен без port-forward. Встроенный Swagger UI OMS4:
+Через Gateway сервис доступен без port-forward. Встроенный Swagger UI OMS4:
 
 ```text
 http://oms.local/oms4/docs
@@ -189,9 +190,12 @@ docker run --rm -p 8004:8000 -e SMTP_HOST=host.docker.internal -e SMTP_PORT=1025
 ```bash
 kubectl apply -f ../platform/k8s/namespace.yaml
 kubectl apply -f ../platform/k8s/rabbitmq-dev.yaml
+kubectl apply -f ../platform/k8s/mailhog.yaml
 kubectl apply -f k8s/configmap.yaml -f k8s/postgres.yaml -f k8s/deployment.yaml -f k8s/service.yaml
 kubectl -n oms port-forward svc/oms4 8004:80
 ```
+
+`k8s/deployment.yaml` создает `oms4`, `oms4-email-worker`, `oms4-problem-event-worker`, `oms4-problem-event-relay` и `oms4-audit-relay`. Письма складываются в MailHog `http://mailhog.oms.local` или `http://localhost:8025` после port-forward.
 
 Перед применением `deployment.yaml` создать `oms4-secret` из `.env.k8s.oms1` по инструкции `platform/docs/K8S_FULL_SETUP.md`.
 
