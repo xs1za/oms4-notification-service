@@ -1,15 +1,3 @@
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: oms4-problem-events-pvc
-  namespace: oms
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 1Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,7 +12,30 @@ spec:
     metadata:
       labels:
         app: oms4
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
     spec:
+      initContainers:
+        - name: wait-postgres
+          image: oms4:latest
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              python - <<'PY'
+              import socket
+              import time
+
+              for attempt in range(60):
+                  try:
+                      with socket.create_connection(("oms4-postgres", 5432), timeout=2):
+                          raise SystemExit(0)
+                  except OSError:
+                      time.sleep(2)
+              raise SystemExit(1)
+              PY
       containers:
         - name: oms4
           image: oms4:latest
@@ -36,9 +47,6 @@ spec:
                 name: oms4-config
             - secretRef:
                 name: oms4-secret
-          volumeMounts:
-            - name: problem-events-store
-              mountPath: /data/problem-events
           readinessProbe:
             httpGet:
               path: /health/ready
@@ -53,16 +61,16 @@ spec:
             initialDelaySeconds: 15
             timeoutSeconds: 5
             periodSeconds: 20
-      volumes:
-        - name: problem-events-store
-          persistentVolumeClaim:
-            claimName: oms4-problem-events-pvc
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: oms4-problem-event-worker
   namespace: oms
+  labels:
+    app: oms4-problem-event-worker
+    component: problem-event-worker
+    service: oms4
 spec:
   replicas: 1
   selector:
@@ -72,7 +80,14 @@ spec:
     metadata:
       labels:
         app: oms4-problem-event-worker
+        component: problem-event-worker
+        service: oms4
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9101"
+        prometheus.io/path: /metrics
     spec:
+      terminationGracePeriodSeconds: 30
       containers:
         - name: oms4-problem-event-worker
           image: oms4:latest
@@ -83,19 +98,23 @@ spec:
                 name: oms4-config
             - secretRef:
                 name: oms4-secret
-          volumeMounts:
-            - name: problem-events-store
-              mountPath: /data/problem-events
-      volumes:
-        - name: problem-events-store
-          persistentVolumeClaim:
-            claimName: oms4-problem-events-pvc
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: oms4-email-worker
   namespace: oms
+  labels:
+    app: oms4-email-worker
+    component: email-worker
+    service: oms4
 spec:
   replicas: 1
   selector:
@@ -105,7 +124,10 @@ spec:
     metadata:
       labels:
         app: oms4-email-worker
+        component: email-worker
+        service: oms4
     spec:
+      terminationGracePeriodSeconds: 30
       containers:
         - name: oms4-email-worker
           image: oms4:latest
@@ -116,3 +138,142 @@ spec:
                 name: oms4-config
             - secretRef:
                 name: oms4-secret
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oms4-problem-event-relay
+  namespace: oms
+  labels:
+    app: oms4-problem-event-relay
+    component: problem-event-relay
+    service: oms4
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oms4-problem-event-relay
+  template:
+    metadata:
+      labels:
+        app: oms4-problem-event-relay
+        component: problem-event-relay
+        service: oms4
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9101"
+        prometheus.io/path: /metrics
+    spec:
+      containers:
+        - name: oms4-problem-event-relay
+          image: oms4:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.problem_event_relay"]
+          envFrom:
+            - configMapRef:
+                name: oms4-config
+            - secretRef:
+                name: oms4-secret
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oms4-audit-relay
+  namespace: oms
+  labels:
+    app: oms4-audit-relay
+    component: audit-relay
+    service: oms4
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oms4-audit-relay
+  template:
+    metadata:
+      labels:
+        app: oms4-audit-relay
+        component: audit-relay
+        service: oms4
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9101"
+        prometheus.io/path: /metrics
+    spec:
+      containers:
+        - name: oms4-audit-relay
+          image: oms4:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.audit_relay"]
+          envFrom:
+            - configMapRef:
+                name: oms4-config
+            - secretRef:
+                name: oms4-secret
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: oms4-problem-event-retention
+  namespace: oms
+  labels:
+    app: oms4-problem-event-retention
+    component: problem-event-retention
+    service: oms4
+spec:
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: oms4-problem-event-retention
+            component: problem-event-retention
+            service: oms4
+          annotations:
+            prometheus.io/scrape: "true"
+            prometheus.io/port: "9101"
+            prometheus.io/path: /metrics
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: oms4-problem-event-retention
+              image: oms4:latest
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "app.problem_event_retention"]
+              envFrom:
+                - configMapRef:
+                    name: oms4-config
+                - secretRef:
+                    name: oms4-secret
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 250m
+                  memory: 256Mi

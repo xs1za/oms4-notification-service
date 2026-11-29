@@ -3,13 +3,29 @@ import sys
 
 LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
 EXTRA_FIELDS = (
+    "service",
     "event_id",
     "correlation_id",
     "shift_id",
-    "notification_required",
     "problem_event_id",
     "error_code",
     "consumer_service",
+    "audit_id",
+    "outbox_id",
+    "action_id",
+    "trace_id",
+    "action",
+    "from_status",
+    "to_status",
+    "result",
+    "comment_length",
+    "processing_generation",
+    "worker_id",
+    "attempt_count",
+    "queue",
+    "routing_key",
+    "entity",
+    "duration_ms",
 )
 
 
@@ -27,14 +43,14 @@ def configure_logging(level: int = logging.INFO) -> None:
     root_logger.setLevel(level)
 
     formatter = ExtraFieldsFormatter(LOG_FORMAT)
-    managed_handlers = [handler for handler in root_logger.handlers if getattr(handler, "_oms4_configured", False)]
+    managed_handlers = [handler for handler in root_logger.handlers if getattr(handler, "_oms3_configured", False)]
     if managed_handlers:
         handler = managed_handlers[0]
         for duplicate in managed_handlers[1:]:
             root_logger.removeHandler(duplicate)
     else:
         handler = logging.StreamHandler(sys.stdout)
-        handler._oms4_configured = True
+        handler._oms3_configured = True
         root_logger.addHandler(handler)
 
     handler.setLevel(level)

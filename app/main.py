@@ -1,22 +1,37 @@
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Thread
+from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Query, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, EmailStr
 
 from app.healthcheck.router import router as healthcheck_router
 from app.kafka import consume_events, publish_event
 from app.logging_config import configure_logging
+from app.problem_event_store import (
+    InvalidCursor,
+    ProblemEventNotFound,
+    ProblemEventStoreUnavailable,
+    problem_event_store,
+)
 from app.problem_events import (
+    METRICS_REGISTRY,
+    ActionRejected,
     EventProcessingError,
-    enqueue_manual_reprocess,
     get_problem_event,
     list_problem_events,
-    mark_manual_status,
+    mark_shift_event_processed,
+    perform_manual_action,
+    refresh_problem_event_metrics,
     register_problem_event,
+    shift_event_processed,
+    trace_id_from_traceparent,
 )
 from app.rabbitmq import enqueue_email_command
 from app.settings import settings
@@ -35,8 +50,18 @@ app.add_middleware(
 app.include_router(healthcheck_router)
 
 logger = logging.getLogger(__name__)
-processed_shift_status_events: set[str] = set()
 shift_status_notification_decisions: list[dict] = []
+
+ProblemEventStatus = Literal[
+    "pending",
+    "retry_scheduled",
+    "retrying",
+    "resolved",
+    "dlq",
+    "ignored",
+    "manual_review",
+]
+ProblemEventErrorType = Literal["technical", "business", "contract"]
 
 
 class EmailNotification(BaseModel):
@@ -46,12 +71,67 @@ class EmailNotification(BaseModel):
 
 
 class ManualProblemEventAction(BaseModel):
-    comment: str
+    comment: str | None = None
 
 
-def require_operations_role(x_operational_role: str | None) -> None:
+@dataclass(frozen=True)
+class OperatorContext:
+    actor_id: str
+    actor_name: str | None
+
+
+def get_operator_context(x_operational_role: Annotated[str | None, Header()] = None) -> OperatorContext:
     if x_operational_role != "operations":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Operations role is required")
+    return OperatorContext(actor_id="operations", actor_name=None)
+
+
+def get_request_trace_id(traceparent: Annotated[str | None, Header()] = None) -> str:
+    return trace_id_from_traceparent(traceparent)
+
+
+@app.exception_handler(ActionRejected)
+def handle_action_rejected(_request: Request, exc: ActionRejected) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": {"code": exc.code, "message": exc.message}},
+    )
+
+
+@app.exception_handler(ProblemEventNotFound)
+def handle_problem_event_not_found(_request: Request, _exc: ProblemEventNotFound) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": "Problem event not found"})
+
+
+@app.exception_handler(ProblemEventStoreUnavailable)
+def handle_store_unavailable(_request: Request, _exc: ProblemEventStoreUnavailable) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": {"code": "store_unavailable", "message": "Problem event store is unavailable"}},
+    )
+
+
+@app.exception_handler(InvalidCursor)
+def handle_invalid_cursor(_request: Request, _exc: InvalidCursor) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": {"code": "invalid_cursor", "message": "Cursor is invalid"}},
+    )
+
+
+@app.exception_handler(Exception)
+def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled problem event API error", exc_info=exc)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Internal server error"},
+    )
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    refresh_problem_event_metrics()
+    return Response(content=generate_latest(METRICS_REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
 def shift_status_requires_notification(event: dict) -> bool:
@@ -71,7 +151,7 @@ def process_shift_status_changed_event(event: dict) -> None:
         raise EventProcessingError("business", "store_not_found", "Store is not registered in platform")
     if event.get("reason") == "force_technical_error":
         raise EventProcessingError("technical", "temporary_dependency_error", "Temporary dependency error")
-    if event_id in processed_shift_status_events:
+    if shift_event_processed(event_id):
         logger.info(
             "Skipping duplicate shift status event",
             extra={"event_id": event_id, "correlation_id": event.get("correlation_id"), "shift_id": shift_id},
@@ -89,7 +169,7 @@ def process_shift_status_changed_event(event: dict) -> None:
         "decided_at": datetime.now(timezone.utc),
     }
     shift_status_notification_decisions.append(decision)
-    processed_shift_status_events.add(event_id)
+    mark_shift_event_processed(event_id, shift_id)
     logger.info(
         "Processed shift status notification decision",
         extra={
@@ -115,72 +195,104 @@ def start_shift_status_consumer() -> None:
 @app.on_event("startup")
 def start_consumers() -> None:
     notification_storage.migrate()
+    problem_event_store.migrate()
     Thread(target=start_shift_status_consumer, daemon=True).start()
 
 
 @app.get("/admin/problem-events")
 def get_problem_events(
-    x_operational_role: str | None = Header(default=None),
-    status_filter: str | None = Query(default=None, alias="status"),
+    response: Response,
+    operator: Annotated[OperatorContext, Depends(get_operator_context)],
+    status_filter: ProblemEventStatus | None = Query(default=None, alias="status"),
     error_code: str | None = None,
-    error_type: str | None = None,
+    error_type: ProblemEventErrorType | None = None,
     shift_id: str | None = None,
     event_type: str | None = None,
+    updated_since: datetime | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = None,
 ) -> list[dict]:
-    require_operations_role(x_operational_role)
-    items = list_problem_events()
-    if status_filter:
-        items = [item for item in items if item.get("status") == status_filter]
-    if error_code:
-        items = [item for item in items if item.get("error_code") == error_code]
-    if error_type:
-        items = [item for item in items if item.get("error_type") == error_type]
-    if shift_id:
-        items = [item for item in items if item.get("shift_id") == shift_id]
-    if event_type:
-        items = [item for item in items if item.get("event_type") == event_type]
+    items, next_cursor = list_problem_events(
+        status=status_filter,
+        error_code=error_code,
+        error_type=error_type,
+        shift_id=shift_id,
+        event_type=event_type,
+        updated_since=updated_since,
+        limit=limit,
+        cursor=cursor,
+    )
+    if next_cursor:
+        response.headers["X-Next-Cursor"] = next_cursor
     return items
 
 
 @app.get("/admin/problem-events/{problem_event_id}")
-def get_problem_event_detail(problem_event_id: str, x_operational_role: str | None = Header(default=None)) -> dict:
-    require_operations_role(x_operational_role)
+def get_problem_event_detail(
+    problem_event_id: str,
+    operator: Annotated[OperatorContext, Depends(get_operator_context)],
+) -> dict:
     item = get_problem_event(problem_event_id)
     if item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem event not found")
     return item
 
 
+def _manual_action(
+    problem_event_id: str,
+    action: str,
+    payload: ManualProblemEventAction | None,
+    operator: OperatorContext,
+    trace_id: str,
+) -> dict:
+    return perform_manual_action(
+        problem_event_id,
+        action,
+        payload.comment if payload is not None else None,
+        actor_id=operator.actor_id,
+        actor_name=operator.actor_name,
+        trace_id=trace_id,
+    )
+
+
 @app.post("/admin/problem-events/{problem_event_id}/reprocess")
-def reprocess_problem_event_api(problem_event_id: str, payload: ManualProblemEventAction, x_operational_role: str | None = Header(default=None)) -> dict:
-    require_operations_role(x_operational_role)
-    if get_problem_event(problem_event_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem event not found")
-    return enqueue_manual_reprocess(problem_event_id, "operations", payload.comment)
+def reprocess_problem_event_api(
+    problem_event_id: str,
+    operator: Annotated[OperatorContext, Depends(get_operator_context)],
+    trace_id: Annotated[str, Depends(get_request_trace_id)],
+    payload: ManualProblemEventAction | None = Body(default=None),
+) -> dict:
+    return _manual_action(problem_event_id, "reprocess", payload, operator, trace_id)
 
 
 @app.post("/admin/problem-events/{problem_event_id}/ignore")
-def ignore_problem_event(problem_event_id: str, payload: ManualProblemEventAction, x_operational_role: str | None = Header(default=None)) -> dict:
-    require_operations_role(x_operational_role)
-    if get_problem_event(problem_event_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem event not found")
-    return mark_manual_status(problem_event_id, "ignored", "operations", payload.comment)
+def ignore_problem_event(
+    problem_event_id: str,
+    operator: Annotated[OperatorContext, Depends(get_operator_context)],
+    trace_id: Annotated[str, Depends(get_request_trace_id)],
+    payload: ManualProblemEventAction | None = Body(default=None),
+) -> dict:
+    return _manual_action(problem_event_id, "ignore", payload, operator, trace_id)
 
 
 @app.post("/admin/problem-events/{problem_event_id}/manual-review")
-def manual_review_problem_event(problem_event_id: str, payload: ManualProblemEventAction, x_operational_role: str | None = Header(default=None)) -> dict:
-    require_operations_role(x_operational_role)
-    if get_problem_event(problem_event_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem event not found")
-    return mark_manual_status(problem_event_id, "manual_review", "operations", payload.comment)
+def manual_review_problem_event(
+    problem_event_id: str,
+    operator: Annotated[OperatorContext, Depends(get_operator_context)],
+    trace_id: Annotated[str, Depends(get_request_trace_id)],
+    payload: ManualProblemEventAction | None = Body(default=None),
+) -> dict:
+    return _manual_action(problem_event_id, "manual_review", payload, operator, trace_id)
 
 
 @app.post("/admin/problem-events/{problem_event_id}/dlq")
-def dlq_problem_event(problem_event_id: str, payload: ManualProblemEventAction, x_operational_role: str | None = Header(default=None)) -> dict:
-    require_operations_role(x_operational_role)
-    if get_problem_event(problem_event_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem event not found")
-    return mark_manual_status(problem_event_id, "dlq", "operations", payload.comment)
+def dlq_problem_event(
+    problem_event_id: str,
+    operator: Annotated[OperatorContext, Depends(get_operator_context)],
+    trace_id: Annotated[str, Depends(get_request_trace_id)],
+    payload: ManualProblemEventAction | None = Body(default=None),
+) -> dict:
+    return _manual_action(problem_event_id, "dlq", payload, operator, trace_id)
 
 
 @app.post("/notifications/email")

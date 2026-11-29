@@ -29,7 +29,26 @@ class Settings(BaseSettings):
     problem_events_retry_1h_queue: str = "problem-events.retry.1h"
     problem_events_reprocess_queue: str = "problem-events.reprocess"
     problem_events_manual_reprocess_queue: str = "problem-events.reprocess.manual"
-    problem_events_store_path: str = "/tmp/oms4-problem-events.json"
+    problem_events_manual_action_stale_seconds: int = 600
+    problem_events_lease_seconds: int = 300
+    problem_events_lease_heartbeat_seconds: int = 60
+    problem_events_reaper_interval_seconds: int = 60
+    problem_events_outbox_batch_size: int = 100
+    problem_events_outbox_max_attempts: int = 10
+    problem_events_outbox_backoff_max_seconds: int = 300
+    audit_outbox_batch_size: int = 200
+    audit_outbox_max_attempts: int = 10
+    audit_outbox_backoff_max_seconds: int = 300
+    problem_event_actions_retention_days: int = 30
+    problem_events_retention_days: int = 30
+    problem_event_outbox_retention_days: int = 30
+    problem_event_outbox_dead_retention_days: int = 90
+    audit_outbox_retention_days: int = 30
+    audit_outbox_dead_retention_days: int = 90
+    problem_event_cleanup_batch_size: int = 1000
+    problem_event_import_batch_size: int = 500
+    problem_event_metrics_port: int = 9101
+    oms_audit_topic: str = "oms.audit.v1"
     database_url: str = "postgresql://oms4:oms4@oms4-postgres:5432/oms4"
     notification_template_code: str = "email.default"
 
