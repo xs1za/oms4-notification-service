@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, EmailStr
 
+from app.auth import verify_user_token
 from app.healthcheck.router import router as healthcheck_router
 from app.kafka import consume_events, publish_event
 from app.logging_config import configure_logging
@@ -296,7 +297,7 @@ def dlq_problem_event(
 
 
 @app.post("/notifications/email")
-def send_email(payload: EmailNotification) -> dict:
+def send_email(payload: EmailNotification, _principal: dict = Depends(verify_user_token)) -> dict:
     command_id = str(uuid4())
     template = notification_storage.upsert_active_template(settings.notification_template_code, payload.subject, payload.body)
     correlation_id = f"corr_{uuid4().hex}"
