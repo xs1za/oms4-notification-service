@@ -60,7 +60,7 @@ Content-Type: application/json
 
 Если RabbitMQ недоступен, API вернет `503`. Если SMTP недоступен, worker выполнит retry и затем отправит команду в DLQ `oms4.email.send.dlq`.
 
-PostgreSQL хранит версии email-шаблона email.default и записи доставок. API берет тему и текст письма из запроса. Проверка токена через OMS1 для email API и внутренних команд пока не реализована.
+PostgreSQL хранит версии email-шаблона email.default и записи доставок. API берет тему и текст письма из запроса. `POST /notifications/email` требует Bearer token пользователя и проверяет его через OMS1 `/auth/verify`. Внутренние команды RabbitMQ этим токеном не защищены.
 
 ## Kafka events
 
@@ -102,6 +102,7 @@ POST /admin/problem-events/{problemEventId}/dlq
 | Переменная | Значение по умолчанию | Назначение |
 | --- | --- | --- |
 | `SERVICE_NAME` | `OMS4` | Имя сервиса |
+| `OMS1_AUTH_BASE_URL` | `http://oms1.oms.svc.cluster.local` | Base URL OMS1 для проверки Bearer token |
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka.oms.svc.cluster.local:9092` | Kafka bootstrap servers |
 | `KAFKA_SHIFT_STATUS_GROUP_ID` | `oms4.shift-status-notifications` | Consumer group для `operations.shift.status_changed` |
 | `SMTP_HOST` | `localhost` | SMTP host |
