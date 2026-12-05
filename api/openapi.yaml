@@ -1,0 +1,690 @@
+openapi: 3.1.0
+info:
+  title: OMS4 Notifications and Problem Events API
+  version: 1.0.0
+  description: OMS4-owned fragment for public notification delivery and operator problem-event handling.
+  x-oms-owner: OMS4
+tags:
+  - name: notifications
+    description: OMS4 public notification delivery.
+    x-oms-owner: OMS4
+  - name: notification_problem_events
+    description: OMS4 operator problem-event operations.
+    x-oms-owner: OMS4
+paths:
+  /v1/notifications/email:
+    post:
+      operationId: oms4SendEmailNotification
+      summary: Queue an email notification
+      description: Enqueues an email.send command in RabbitMQ. The OMS4 email worker performs SMTP delivery asynchronously with retry and DLQ handling, then publishes notification.email_status events to Kafka.
+      tags:
+        - notifications
+      x-oms-owner: OMS4
+      x-oms-api-family: notifications
+      x-oms-plane: public
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailNotification'
+            example:
+              to: user@example.com
+              subject: OMS notification
+              body: Test email notification from OMS4.
+      responses:
+        '200':
+          description: Email command queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationResult'
+              example:
+                notification_id: 6f3f4f4a-0f3e-4f8e-9a4f-2f9a2c6f1a11
+                channel: email
+                to: user@example.com
+                status: queued
+                created_at: '2026-01-20T09:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notifications/problem-events:
+    get:
+      operationId: oms4ListNotificationProblemEvents
+      summary: List notification problem events
+      description: Returns problem events created while OMS4 consumed notification-related Kafka events. Results are ordered by first_failed_at and id and use cursor pagination.
+      tags:
+        - notification_problem_events
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_problem_events
+      x-oms-plane: ops
+      x-oms-operator-roles:
+        - manager
+        - supervisor
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/StatusFilter'
+        - $ref: '#/components/parameters/ErrorCodeFilter'
+        - $ref: '#/components/parameters/ErrorTypeFilter'
+        - $ref: '#/components/parameters/ShiftIdFilter'
+        - $ref: '#/components/parameters/EventTypeFilter'
+        - $ref: '#/components/parameters/UpdatedSinceFilter'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Problem events list
+          headers:
+            X-Next-Cursor:
+              $ref: '#/components/headers/XNextCursor'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProblemEventSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notifications/problem-events/{problemEventId}:
+    get:
+      operationId: oms4GetNotificationProblemEvent
+      summary: Get a notification problem event
+      description: Returns a problem event card with original payload, Kafka metadata, error details and manual action audit.
+      tags:
+        - notification_problem_events
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_problem_events
+      x-oms-plane: ops
+      x-oms-operator-roles:
+        - manager
+        - supervisor
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProblemEventId'
+      responses:
+        '200':
+          description: Problem event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemEvent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notifications/problem-events/{problemEventId}/reprocess:
+    post:
+      operationId: oms4ReprocessNotificationProblemEvent
+      summary: Reprocess a notification problem event
+      description: Queues a problem event for manual reprocessing through RabbitMQ.
+      tags:
+        - notification_problem_events
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_problem_events
+      x-oms-plane: ops
+      x-oms-operator-roles:
+        - manager
+        - supervisor
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProblemEventId'
+      requestBody:
+        $ref: '#/components/requestBodies/ManualProblemEventActionBody'
+      responses:
+        '200':
+          description: Problem event queued for reprocessing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemEventSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notifications/problem-events/{problemEventId}/ignore:
+    post:
+      operationId: oms4IgnoreNotificationProblemEvent
+      summary: Ignore a notification problem event
+      description: Marks a problem event as ignored with a mandatory comment.
+      tags:
+        - notification_problem_events
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_problem_events
+      x-oms-plane: ops
+      x-oms-operator-roles:
+        - manager
+        - supervisor
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProblemEventId'
+      requestBody:
+        $ref: '#/components/requestBodies/ManualProblemEventActionBody'
+      responses:
+        '200':
+          description: Problem event ignored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemEventSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notifications/problem-events/{problemEventId}/manual-review:
+    post:
+      operationId: oms4ManualReviewNotificationProblemEvent
+      summary: Send a notification problem event to manual review
+      description: Marks a problem event as requiring manual review with a mandatory comment.
+      tags:
+        - notification_problem_events
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_problem_events
+      x-oms-plane: ops
+      x-oms-operator-roles:
+        - manager
+        - supervisor
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProblemEventId'
+      requestBody:
+        $ref: '#/components/requestBodies/ManualProblemEventActionBody'
+      responses:
+        '200':
+          description: Problem event moved to manual review
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemEventSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notifications/problem-events/{problemEventId}/dlq:
+    post:
+      operationId: oms4MoveNotificationProblemEventToDlq
+      summary: Move a notification problem event to DLQ
+      description: Marks a problem event as DLQ with a mandatory comment.
+      tags:
+        - notification_problem_events
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_problem_events
+      x-oms-plane: ops
+      x-oms-operator-roles:
+        - manager
+        - supervisor
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProblemEventId'
+      requestBody:
+        $ref: '#/components/requestBodies/ManualProblemEventActionBody'
+      responses:
+        '200':
+          description: Problem event moved to DLQ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemEventSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OMS1-issued access token. Ops operations require the manager, supervisor or administrator role.
+  parameters:
+    ProblemEventId:
+      name: problemEventId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    StatusFilter:
+      name: status
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/ProblemEventStatus'
+    ErrorCodeFilter:
+      name: error_code
+      in: query
+      required: false
+      schema:
+        type: string
+    ErrorTypeFilter:
+      name: error_type
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/ProblemEventErrorType'
+    ShiftIdFilter:
+      name: shift_id
+      in: query
+      required: false
+      schema:
+        type: string
+    EventTypeFilter:
+      name: event_type
+      in: query
+      required: false
+      schema:
+        type: string
+        example: operations.shift.status_changed
+    UpdatedSinceFilter:
+      name: updated_since
+      in: query
+      required: false
+      schema:
+        type: string
+        format: date-time
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor returned in X-Next-Cursor by the previous page.
+      schema:
+        type: string
+  headers:
+    XNextCursor:
+      description: Opaque cursor for the next page. The header is absent on the last page.
+      schema:
+        type: string
+  requestBodies:
+    ManualProblemEventActionBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ManualProblemEventAction'
+          example:
+            comment: Root cause is fixed, run the event again.
+  responses:
+    BadRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, malformed, expired or otherwise invalid bearer token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The verified user does not have the required role
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Problem event not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Another manual action is in progress or the action is not allowed from the current status
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: Request validation failed, including an invalid cursor
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalServerError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: A required dependency is unavailable, including auth_keys_unavailable and store_unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    EmailNotification:
+      type: object
+      required:
+        - to
+        - subject
+        - body
+      additionalProperties: false
+      properties:
+        to:
+          type: string
+          format: email
+        subject:
+          type: string
+          minLength: 1
+        body:
+          type: string
+          minLength: 1
+    NotificationResult:
+      type: object
+      required:
+        - notification_id
+        - channel
+        - to
+        - status
+        - created_at
+      properties:
+        notification_id:
+          type: string
+        channel:
+          type: string
+          const: email
+        to:
+          type: string
+          format: email
+        status:
+          type: string
+          enum:
+            - queued
+            - sent
+            - failed
+        created_at:
+          type: string
+          format: date-time
+    ProblemEventStatus:
+      type: string
+      enum:
+        - pending
+        - retry_scheduled
+        - retrying
+        - resolved
+        - dlq
+        - ignored
+        - manual_review
+    ProblemEventErrorType:
+      type: string
+      enum:
+        - technical
+        - business
+        - contract
+    ProblemEventSummary:
+      type: object
+      required:
+        - id
+        - event_id
+        - error_type
+        - error_code
+        - error_message
+        - status
+        - attempt_count
+        - max_attempts
+        - first_failed_at
+        - last_failed_at
+        - consumer_service
+      properties:
+        id:
+          type: string
+          format: uuid
+        event_id:
+          type: string
+        event_type:
+          type: [string, 'null']
+          example: operations.shift.status_changed
+        schema_version:
+          type: [integer, 'null']
+        correlation_id:
+          type: [string, 'null']
+        producer:
+          type: [string, 'null']
+          example: OMS5
+        source_topic:
+          type: [string, 'null']
+          example: operations.shift.status_changed
+        source_partition:
+          type: [integer, 'null']
+        source_offset:
+          type: [integer, 'null']
+        kafka_key:
+          type: [string, 'null']
+        shift_id:
+          type: [string, 'null']
+        external_store_id:
+          type: [string, 'null']
+        external_client_id:
+          type: [string, 'null']
+        error_type:
+          $ref: '#/components/schemas/ProblemEventErrorType'
+        error_code:
+          type: string
+          example: store_not_found
+        error_message:
+          type: string
+        status:
+          $ref: '#/components/schemas/ProblemEventStatus'
+        attempt_count:
+          type: integer
+          minimum: 0
+        max_attempts:
+          type: integer
+          minimum: 0
+        first_failed_at:
+          type: string
+          format: date-time
+        last_failed_at:
+          type: string
+          format: date-time
+        next_retry_at:
+          type: [string, 'null']
+          format: date-time
+        last_retry_interval:
+          type: [string, 'null']
+          enum:
+            - 5m
+            - 15m
+            - 1h
+            - null
+        consumer_service:
+          type: string
+          example: OMS4
+        resolved_at:
+          type: [string, 'null']
+          format: date-time
+        resolved_by:
+          type: [string, 'null']
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+        version:
+          type: integer
+          minimum: 0
+        processing_generation:
+          type: integer
+          minimum: 0
+        last_manual_action:
+          type: [string, 'null']
+        last_manual_action_by:
+          type: [string, 'null']
+        last_manual_action_at:
+          type: [string, 'null']
+          format: date-time
+        last_manual_comment:
+          type: [string, 'null']
+        manual_action_status:
+          type: [string, 'null']
+          enum:
+            - queued
+            - processing
+            - finished
+            - null
+        manual_action_result:
+          type: [string, 'null']
+        manual_action_stalled:
+          type: boolean
+        processing_started_at:
+          type: [string, 'null']
+          format: date-time
+        processing_worker_id:
+          type: [string, 'null']
+    ProblemEvent:
+      allOf:
+        - $ref: '#/components/schemas/ProblemEventSummary'
+        - type: object
+          required:
+            - payload
+            - manual_actions
+          properties:
+            payload:
+              type: object
+              additionalProperties: true
+            manual_actions:
+              type: array
+              items:
+                $ref: '#/components/schemas/ProblemEventAction'
+    ProblemEventAction:
+      type: object
+      required:
+        - action
+        - actor_id
+        - from_status
+        - to_status
+        - requested_at
+        - status
+      properties:
+        action:
+          type: string
+          enum:
+            - reprocess
+            - ignore
+            - manual_review
+            - dlq
+        actor_id:
+          type: string
+        actor_name:
+          type: [string, 'null']
+        comment:
+          type: [string, 'null']
+        from_status:
+          $ref: '#/components/schemas/ProblemEventStatus'
+        to_status:
+          $ref: '#/components/schemas/ProblemEventStatus'
+        requested_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+            - queued
+            - processing
+            - finished
+        result:
+          type: [string, 'null']
+        processing_started_at:
+          type: [string, 'null']
+          format: date-time
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+    ManualProblemEventAction:
+      type: object
+      required:
+        - comment
+      additionalProperties: false
+      properties:
+        comment:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    Error:
+      type: object
+      required:
+        - detail
+      properties:
+        detail: {}

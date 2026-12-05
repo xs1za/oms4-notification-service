@@ -1,44 +1,320 @@
+from __future__ import annotations
+
+import base64
 import json
 import logging
+import threading
+import time
+from dataclasses import dataclass
+from typing import Annotated, Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import Header, HTTPException, status
 
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
 
+JWT_ISSUER = "urn:it-spectr:oms1"
+JWT_AUDIENCE = "oms-api"
+USER_TOKEN_TYPE = "user"
+OPERATOR_ROLES = frozenset({"manager", "supervisor", "administrator"})
+LOCAL_OPERATIONS_ROLE = "operations"
 
-def verify_user_token(authorization: str | None = Header(default=None)) -> dict:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "invalid_token", "message": "Missing or malformed bearer token"},
-        )
-    request = Request(
-        f"{settings.oms1_auth_base_url.rstrip('/')}/auth/verify",
-        headers={"Authorization": authorization, "Accept": "application/json"},
-        method="GET",
-    )
+_INVALID_TOKEN_MESSAGE = "Token is invalid"
+_AUTH_KEYS_UNAVAILABLE_MESSAGE = "Authorization keys are unavailable"
+
+
+class InvalidToken(Exception):
+    pass
+
+
+class AuthKeysUnavailable(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class OperatorContext:
+    actor_id: str
+    actor_name: str | None
+
+
+def _base64url_decode(value: str) -> bytes:
+    padding_length = -len(value) % 4
+    return base64.urlsafe_b64decode(value + "=" * padding_length)
+
+
+def _public_key_from_jwk(jwk: dict[str, Any]) -> rsa.RSAPublicKey | None:
+    if jwk.get("kty") != "RSA":
+        return None
+    if jwk.get("use") not in (None, "sig"):
+        return None
+    if jwk.get("alg") not in (None, "RS256"):
+        return None
+    modulus = jwk.get("n")
+    exponent = jwk.get("e")
+    if not isinstance(modulus, str) or not isinstance(exponent, str):
+        return None
+    return rsa.RSAPublicNumbers(
+        int.from_bytes(_base64url_decode(exponent), "big"),
+        int.from_bytes(_base64url_decode(modulus), "big"),
+    ).public_key()
+
+
+def _fetch_jwks(url: str) -> dict[str, rsa.RSAPublicKey]:
+    request = Request(url, headers={"Accept": "application/json"}, method="GET")
     try:
-        with urlopen(request, timeout=5) as response:
-            principal = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "invalid_token", "message": "Token is invalid or revoked"},
-        ) from exc
-    except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        logger.warning("OMS1 token verification failed", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": "auth_service_unavailable", "message": "Authorization service is unavailable"},
-        ) from exc
+        with urlopen(request, timeout=settings.jwks_timeout_seconds) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        raise AuthKeysUnavailable("JWKS endpoint is unavailable") from exc
 
-    if principal.get("active") is not True or principal.get("type") != "user":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "invalid_token", "message": "A human user token is required"},
+    keys: dict[str, rsa.RSAPublicKey] = {}
+    for jwk in payload.get("keys", []) if isinstance(payload, dict) else []:
+        if not isinstance(jwk, dict):
+            continue
+        kid = jwk.get("kid")
+        if not isinstance(kid, str) or not kid:
+            continue
+        try:
+            public_key = _public_key_from_jwk(jwk)
+        except (ValueError, TypeError, InvalidSignature):
+            logger.warning("Skipping malformed JWKS key", extra={"kid": kid})
+            continue
+        if public_key is not None:
+            keys[kid] = public_key
+    if not keys:
+        raise AuthKeysUnavailable("JWKS endpoint returned no usable keys")
+    return keys
+
+
+class JwksCache:
+    """Thread-safe JWKS cache with refresh on expiry and key rotation by ``kid``."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        ttl_seconds: int,
+        failure_backoff_seconds: int,
+    ) -> None:
+        self._url = url
+        self._ttl_seconds = ttl_seconds
+        self._failure_backoff_seconds = failure_backoff_seconds
+        self._lock = threading.Lock()
+        self._keys: dict[str, rsa.RSAPublicKey] = {}
+        self._expires_at = 0.0
+        self._retry_after = 0.0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._keys = {}
+            self._expires_at = 0.0
+            self._retry_after = 0.0
+
+    def get_key(self, kid: str) -> rsa.RSAPublicKey | None:
+        now = time.monotonic()
+        with self._lock:
+            if self._keys and now < self._expires_at and kid in self._keys:
+                return self._keys[kid]
+
+            if now < self._retry_after:
+                if self._keys:
+                    return self._keys.get(kid)
+                raise AuthKeysUnavailable("JWKS endpoint is unavailable")
+
+            try:
+                keys = _fetch_jwks(self._url)
+            except AuthKeysUnavailable:
+                self._retry_after = now + self._failure_backoff_seconds
+                if self._keys:
+                    return self._keys.get(kid)
+                raise
+
+            self._keys = keys
+            self._expires_at = now + self._ttl_seconds
+            self._retry_after = 0.0
+            return self._keys.get(kid)
+
+
+_jwks_cache = JwksCache(
+    settings.oms1_jwks_url,
+    ttl_seconds=settings.jwks_cache_ttl_seconds,
+    failure_backoff_seconds=settings.jwks_failure_backoff_seconds,
+)
+
+
+def reset_jwks_cache() -> None:
+    _jwks_cache.reset()
+
+
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail={"code": "invalid_token", "message": _INVALID_TOKEN_MESSAGE},
+    )
+
+
+def _auth_keys_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "code": "auth_keys_unavailable",
+            "message": _AUTH_KEYS_UNAVAILABLE_MESSAGE,
+        },
+    )
+
+
+def _decode_segment(segment: str) -> dict[str, Any]:
+    try:
+        value = json.loads(_base64url_decode(segment).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InvalidToken("Malformed token segment") from exc
+    if not isinstance(value, dict):
+        raise InvalidToken("Malformed token segment")
+    return value
+
+
+def _audience_matches(audience: Any) -> bool:
+    if isinstance(audience, str):
+        return audience == JWT_AUDIENCE
+    if isinstance(audience, list):
+        return JWT_AUDIENCE in audience
+    return False
+
+
+def _validate_claims(claims: dict[str, Any]) -> dict[str, Any]:
+    if claims.get("iss") != JWT_ISSUER:
+        raise InvalidToken("Unexpected issuer")
+    if not _audience_matches(claims.get("aud")):
+        raise InvalidToken("Unexpected audience")
+    if claims.get("typ") != USER_TOKEN_TYPE:
+        raise InvalidToken("A user token is required")
+
+    expires_at = claims.get("exp")
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        raise InvalidToken("Missing expiry")
+    if expires_at <= time.time():
+        raise InvalidToken("Token has expired")
+
+    uid = claims.get("uid")
+    if not isinstance(uid, str) or not uid.strip():
+        raise InvalidToken("Missing user id")
+
+    return claims
+
+
+def _bearer_token(authorization: str | None) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise _unauthorized()
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
+        raise _unauthorized()
+    return token
+
+
+def verify_jwt(token: str) -> dict[str, Any]:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise _unauthorized()
+
+    try:
+        header = _decode_segment(parts[0])
+    except InvalidToken as exc:
+        raise _unauthorized() from exc
+    if header.get("alg") != "RS256":
+        raise _unauthorized()
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid:
+        raise _unauthorized()
+
+    try:
+        public_key = _jwks_cache.get_key(kid)
+    except AuthKeysUnavailable as exc:
+        logger.warning("JWKS source is unavailable and the cache is cold")
+        raise _auth_keys_unavailable() from exc
+
+    if public_key is None:
+        raise _unauthorized()
+
+    try:
+        signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise _unauthorized() from exc
+    try:
+        signature = _base64url_decode(parts[2])
+    except ValueError as exc:
+        raise _unauthorized() from exc
+
+    try:
+        public_key.verify(signature, signing_input, padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature as exc:
+        raise _unauthorized() from exc
+
+    try:
+        return _validate_claims(_decode_segment(parts[1]))
+    except InvalidToken as exc:
+        raise _unauthorized() from exc
+
+
+def verify_user_token(
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    return verify_jwt(_bearer_token(authorization))
+
+
+def _operator_roles(claims: dict[str, Any]) -> set[str]:
+    roles = claims.get("roles")
+    if not isinstance(roles, list):
+        return set()
+    return {role for role in roles if isinstance(role, str)}
+
+
+def get_operator_context(
+    x_operational_role: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> OperatorContext:
+    if settings.ops_auth_mode == "local_header":
+        if settings.app_env != "local":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "configuration_error",
+                    "message": "Local header mode is disabled",
+                },
+            )
+        if x_operational_role != LOCAL_OPERATIONS_ROLE:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "operator_role_required",
+                    "message": "Operations role is required",
+                },
+            )
+        return OperatorContext(actor_id=LOCAL_OPERATIONS_ROLE, actor_name=None)
+
+    if settings.ops_auth_mode == "oms1_jwt":
+        principal = verify_jwt(_bearer_token(authorization))
+        if not OPERATOR_ROLES.intersection(_operator_roles(principal)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "operator_role_required",
+                    "message": "Operator role is required",
+                },
+            )
+        actor_id = str(principal["uid"])
+        actor_name = principal.get("sub")
+        return OperatorContext(
+            actor_id=actor_id,
+            actor_name=actor_name if isinstance(actor_name, str) else None,
         )
-    return principal
+
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={"code": "configuration_error", "message": "Unsupported OPS_AUTH_MODE"},
+    )
