@@ -1,8 +1,10 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
     service_name: str = "OMS4"
+    app_env: str = "local"
     root_path: str = ""
     kafka_bootstrap_servers: str = "kafka.oms.svc.cluster.local:9092"
     kafka_shift_status_group_id: str = "oms4.shift-status-notifications"
@@ -12,6 +14,11 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     email_from: str = "noreply@example.local"
     oms1_auth_base_url: str = "http://oms1.oms.svc.cluster.local"
+    oms1_jwks_url: str = "http://oms1.oms.svc.cluster.local/.well-known/jwks.json"
+    jwks_cache_ttl_seconds: int = 300
+    jwks_timeout_seconds: int = 3
+    jwks_failure_backoff_seconds: int = 30
+    ops_auth_mode: str = "local_header"
     service_client_id: str = "OMS4"
     service_client_secret: str = ""
     rabbitmq_url: str = "amqp://oms:oms@rabbitmq.oms.svc.cluster.local:5672/%2F"
@@ -51,6 +58,16 @@ class Settings(BaseSettings):
     oms_audit_topic: str = "oms.audit.v1"
     database_url: str = "postgresql://oms4:oms4@oms4-postgres:5432/oms4"
     notification_template_code: str = "email.default"
+
+    @model_validator(mode="after")
+    def validate_ops_auth_mode(self) -> "Settings":
+        if self.ops_auth_mode not in {"local_header", "oms1_jwt"}:
+            raise ValueError("OPS_AUTH_MODE must be one of: local_header, oms1_jwt")
+        if self.ops_auth_mode == "local_header" and self.app_env != "local":
+            raise ValueError(
+                "OPS_AUTH_MODE=local_header is only allowed when APP_ENV=local"
+            )
+        return self
 
 
 settings = Settings()

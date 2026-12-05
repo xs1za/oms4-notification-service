@@ -1,20 +1,30 @@
 import logging
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Thread
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import (
+    Body,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, EmailStr
 
-from app.auth import verify_user_token
+from app.auth import OperatorContext, get_operator_context, verify_user_token
 from app.healthcheck.router import router as healthcheck_router
 from app.kafka import consume_events, publish_event
 from app.logging_config import configure_logging
+from app.notification_storage import notification_storage
 from app.problem_event_store import (
     InvalidCursor,
     ProblemEventNotFound,
@@ -36,7 +46,6 @@ from app.problem_events import (
 )
 from app.rabbitmq import enqueue_email_command
 from app.settings import settings
-from app.notification_storage import notification_storage
 
 configure_logging()
 
@@ -73,18 +82,6 @@ class EmailNotification(BaseModel):
 
 class ManualProblemEventAction(BaseModel):
     comment: str | None = None
-
-
-@dataclass(frozen=True)
-class OperatorContext:
-    actor_id: str
-    actor_name: str | None
-
-
-def get_operator_context(x_operational_role: Annotated[str | None, Header()] = None) -> OperatorContext:
-    if x_operational_role != "operations":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Operations role is required")
-    return OperatorContext(actor_id="operations", actor_name=None)
 
 
 def get_request_trace_id(traceparent: Annotated[str | None, Header()] = None) -> str:

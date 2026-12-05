@@ -60,7 +60,9 @@ Content-Type: application/json
 
 Если RabbitMQ недоступен, API вернет `503`. Если SMTP недоступен, worker выполнит retry и затем отправит команду в DLQ `oms4.email.send.dlq`.
 
-PostgreSQL хранит версии email-шаблона email.default и записи доставок. API берет тему и текст письма из запроса. `POST /notifications/email` требует Bearer token пользователя и проверяет его через OMS1 `/auth/verify`. Внутренние команды RabbitMQ этим токеном не защищены.
+PostgreSQL хранит версии email-шаблона email.default и записи доставок. API берет тему и текст письма из запроса. `POST /notifications/email` требует Bearer token пользователя и проверяет RS256 JWT локально по кэшированному JWKS OMS1: `iss=urn:it-spectr:oms1`, `aud=oms-api`, `typ=user`, `exp` и `uid`. Запрос в OMS1 `/auth/verify` на каждом вызове не выполняется. Внутренние команды RabbitMQ этим токеном не защищены.
+
+Публичный контракт используется через Gateway path `POST /v1/notifications/email`; backend path сервиса остается `/notifications/email`.
 
 ## Kafka events
 
@@ -86,7 +88,14 @@ Consumer:
 
 ## Problem events API
 
-Для доступа требуется заголовок `X-Operational-Role: operations`.
+Backend paths остаются `/admin/problem-events`. Ops contract публикует их как `/v1/notifications/problem-events`; Gateway выполняет rewrite. Контракт описан в `api/openapi.yaml`.
+
+Режим авторизации задается `OPS_AUTH_MODE`:
+
+- `local_header` разрешен только при `APP_ENV=local`. Запрос требует `X-Operational-Role: operations`, actor записывается как `operations`.
+- `oms1_jwt` проверяет Bearer token локально по JWKS и требует роль `manager`, `supervisor` или `administrator`. В audit записываются `actor_id=uid` и `actor_name=sub`.
+
+Non-local запуск с `OPS_AUTH_MODE=local_header` завершается configuration error при загрузке настроек.
 
 ```http
 GET /admin/problem-events
@@ -97,12 +106,22 @@ POST /admin/problem-events/{problemEventId}/manual-review
 POST /admin/problem-events/{problemEventId}/dlq
 ```
 
+## Проверка JWT и JWKS
+
+OMS4 кэширует публичные ключи OMS1 по `kid`. Кэш обновляется по TTL и при появлении неизвестного `kid`, поэтому rotation поддерживается без запроса к OMS1 на каждый API call. При холодном кэше и недоступном JWKS source сервис отвечает `503` с кодом `auth_keys_unavailable`; при известном ключе в кэше запросы продолжают работать во время отказа OMS1. Authorization header и payload событий не логируются.
+
 ## Переменные окружения
 
 | Переменная | Значение по умолчанию | Назначение |
 | --- | --- | --- |
 | `SERVICE_NAME` | `OMS4` | Имя сервиса |
-| `OMS1_AUTH_BASE_URL` | `http://oms1.oms.svc.cluster.local` | Base URL OMS1 для проверки Bearer token |
+| `APP_ENV` | `local` | Среда: `local` для Dev/Kind, любое другое значение считается non-local |
+| `OPS_AUTH_MODE` | `local_header` | Авторизация Ops API: `local_header` только для `local`, иначе `oms1_jwt` |
+| `OMS1_AUTH_BASE_URL` | `http://oms1.oms.svc.cluster.local` | Base URL OMS1 |
+| `OMS1_JWKS_URL` | `http://oms1.oms.svc.cluster.local/.well-known/jwks.json` | JWKS OMS1 для локальной проверки JWT |
+| `JWKS_CACHE_TTL_SECONDS` | `300` | TTL кэша публичных ключей |
+| `JWKS_TIMEOUT_SECONDS` | `3` | Timeout запроса JWKS |
+| `JWKS_FAILURE_BACKOFF_SECONDS` | `30` | Пауза между повторами после отказа JWKS |
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka.oms.svc.cluster.local:9092` | Kafka bootstrap servers |
 | `KAFKA_SHIFT_STATUS_GROUP_ID` | `oms4.shift-status-notifications` | Consumer group для `operations.shift.status_changed` |
 | `SMTP_HOST` | `localhost` | SMTP host |
@@ -142,8 +161,12 @@ python -m venv .venv
 pip install -r requirements.txt
 set SMTP_HOST=localhost
 set SMTP_PORT=1025
+set APP_ENV=local
+set OPS_AUTH_MODE=local_header
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8004
 ```
+
+Для secure Ops mode задайте `APP_ENV=staging` (или `production`) и `OPS_AUTH_MODE=oms1_jwt`; запуск с `local_header` вне `local` будет отклонен.
 
 Встроенный Swagger UI FastAPI для OMS4:
 
