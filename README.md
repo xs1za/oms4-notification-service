@@ -68,11 +68,15 @@ PostgreSQL хранит версии email-шаблона email.default и за�
 
 - `notification.email_status` - статусы queued, sent, failed, retry и dlq.
 
+Consumer-ов у `notification.email_status` сейчас нет.
+
 Consumer:
 
 - `operations.shift.status_changed` - OMS4 решает, нужно ли уведомление; дубли проверяет по `event_id`.
 
 Ошибки обработки operations.shift.status_changed сохраняются в problem_events; технические повторы идут через RabbitMQ.
+
+Problem events OMS4 публикует audit-события в `oms.audit.v1` через `audit_outbox`; consumer `platform.oms-audit` индексирует их в OpenSearch, невалидные сообщения уходят в `oms.audit.v1.dlq`. Подробности: `platform/docs/AUDIT_PIPELINE.md`.
 
 
 ## RabbitMQ queues
@@ -196,11 +200,7 @@ MailHog UI, если MailHog запущен локально командой в
 http://localhost:8025
 ```
 
-Через Gateway сервис доступен без port-forward. Встроенный Swagger UI OMS4:
-
-```text
-http://oms.local/oms4/docs
-```
+Через Gateway доступны API и операционный health endpoint `http://ops.oms.test/oms4/health`. Встроенный Swagger UI через Gateway не публикуется; для него используйте port-forward из раздела Kubernetes.
 
 ## Docker
 
