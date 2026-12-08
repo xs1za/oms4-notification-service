@@ -10,4 +10,8 @@ venv/
 .pytest_cache/
 .mypy_cache/
 *.log
+.env.k8s*
 k8s/secret.yaml
+*.pem
+*.key
+secrets/
