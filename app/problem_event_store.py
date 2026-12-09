@@ -648,7 +648,8 @@ class ProblemEventStore:
         )
 
     def earlier_unresolved_shift_event(self, problem_event: dict[str, Any]) -> bool:
-        if problem_event.get("source_offset") is None:
+        event_id = _uuid(problem_event.get("id"))
+        if event_id is None or problem_event.get("source_offset") is None:
             return False
         with self.connection() as connection:
             row = connection.execute(
@@ -666,7 +667,7 @@ class ProblemEventStore:
                     problem_event.get("shift_id"),
                     problem_event.get("source_partition"),
                     problem_event.get("source_offset"),
-                    UUID(problem_event["id"]),
+                    event_id,
                 ),
             ).fetchone()
             return row is not None
