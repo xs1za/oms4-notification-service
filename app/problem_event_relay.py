@@ -117,7 +117,7 @@ def run_forever(stop_event: threading.Event | None = None) -> None:
                         time.sleep(1)
                         break
                     if published == 0 and failed == 0:
-                        time.sleep(1)
+                        connection.process_data_events(time_limit=1)
         except (pika.exceptions.AMQPError, ProblemEventStoreUnavailable, OSError) as exc:
             logger.exception("Problem event relay connection failed; retrying")
             if isinstance(exc, pika.exceptions.AMQPError):

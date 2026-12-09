@@ -348,7 +348,7 @@ def declare_problem_events_topology(channel: pika.channel.Channel) -> None:
                 "x-dead-letter-routing-key": "problem-events.reprocess",
             },
         )
-        channel.queue_bind(queue=queue_name, exchange=settings.problem_events_retry_exchange, routing_key=f"problem-events.retry.{interval}")
+        channel.queue_bind(queue=queue_name, exchange=settings.problem_events_retry_exchange, routing_key=queue_name)
 
 
 def register_problem_event(
