@@ -42,6 +42,10 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
           envFrom:
             - configMapRef:
                 name: oms4-config

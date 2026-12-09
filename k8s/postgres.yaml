@@ -33,6 +33,10 @@ spec:
           image: postgres:16.4-bookworm
           ports:
             - containerPort: 5432
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
           env:
             - name: POSTGRES_DB
               value: oms4
