@@ -98,6 +98,9 @@ def processing_lease_active(row: dict[str, Any], now: datetime | None = None) ->
 
 
 def problem_event_summary(row: dict[str, Any]) -> dict[str, Any]:
+    from app.problem_events import allowed_actions_for
+
+    stalled = manual_action_stalled(row)
     return {
         "id": str(row["id"]),
         "event_id": row["event_id"],
@@ -134,7 +137,8 @@ def problem_event_summary(row: dict[str, Any]) -> dict[str, Any]:
         "last_manual_comment": row["last_manual_comment"],
         "manual_action_status": row["manual_action_status"],
         "manual_action_result": row["manual_action_result"],
-        "manual_action_stalled": manual_action_stalled(row),
+        "manual_action_stalled": stalled,
+        "allowed_actions": allowed_actions_for(row),
         "processing_started_at": utc_iso(row["processing_started_at"]),
         "processing_worker_id": row["processing_worker_id"],
     }
