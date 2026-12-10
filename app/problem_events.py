@@ -126,6 +126,19 @@ def rejection_message(action: str, status: str) -> str:
     return REJECTION_MESSAGES[action].format(status=status)
 
 
+def allowed_actions_for(problem_event: dict[str, Any], now: datetime | None = None) -> list[str]:
+    """Return manual actions allowed for the current problem event state."""
+    stalled = manual_action_stalled(problem_event, now)
+    if (
+        problem_event.get("manual_action_status") in {"queued", "processing"} and not stalled
+    ) or processing_lease_active(problem_event, now):
+        return []
+    effective_status = "manual_review" if stalled else problem_event["status"]
+    allowed = ALLOWED_ACTIONS.get(effective_status, set())
+    return [action for action in MANUAL_ACTIONS if action in allowed]
+
+
+
 def trace_id_from_traceparent(traceparent: str | None) -> str:
     candidate = (traceparent or "").strip().lower()
     if TRACEPARENT_PATTERN.match(candidate):
