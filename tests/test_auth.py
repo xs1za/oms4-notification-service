@@ -285,6 +285,10 @@ class OpsAuthSettingsTest(unittest.TestCase):
         loaded = Settings(app_env="production", ops_auth_mode="oms1_jwt")
         self.assertEqual(loaded.ops_auth_mode, "oms1_jwt")
 
+    def test_local_environment_allows_jwt_mode(self):
+        loaded = Settings(app_env="local", ops_auth_mode="oms1_jwt")
+        self.assertEqual(loaded.ops_auth_mode, "oms1_jwt")
+
     def test_unknown_non_local_environment_still_gates_local_header(self):
         loaded = Settings(app_env="kind", ops_auth_mode="oms1_jwt")
         self.assertEqual(loaded.app_env, "kind")
