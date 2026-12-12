@@ -101,6 +101,8 @@ Backend paths остаются `/admin/problem-events`. Ops contract публи�
 
 Non-local запуск с `OPS_AUTH_MODE=local_header` завершается configuration error при загрузке настроек.
 
+На dev- и production-стендах используется `OPS_AUTH_MODE=oms1_jwt`. `local_header` применяется только в локальных тестах.
+
 ```http
 GET /admin/problem-events
 GET /admin/problem-events/{problemEventId}
@@ -120,7 +122,7 @@ OMS4 кэширует публичные ключи OMS1 по `kid`. Кэш об
 | --- | --- | --- |
 | `SERVICE_NAME` | `OMS4` | Имя сервиса |
 | `APP_ENV` | `local` | Среда: `local` для Dev/Kind, любое другое значение считается non-local |
-| `OPS_AUTH_MODE` | `local_header` | Авторизация Ops API: `local_header` только для `local`, иначе `oms1_jwt` |
+| `OPS_AUTH_MODE` | `oms1_jwt` | Авторизация Ops API: `oms1_jwt` для стендов, `local_header` только для local-тестов |
 | `OMS1_AUTH_BASE_URL` | `http://oms1.oms.svc.cluster.local` | Base URL OMS1 |
 | `OMS1_JWKS_URL` | `http://oms1.oms.svc.cluster.local/.well-known/jwks.json` | JWKS OMS1 для локальной проверки JWT |
 | `JWKS_CACHE_TTL_SECONDS` | `300` | TTL кэша публичных ключей |
