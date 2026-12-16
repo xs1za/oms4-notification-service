@@ -11,6 +11,12 @@ tags:
   - name: notification_problem_events
     description: OMS4 operator problem-event operations.
     x-oms-owner: OMS4
+  - name: notification_channels
+    description: OMS4 performer notification channels and Telegram binding.
+    x-oms-owner: OMS4
+  - name: telegram_webhook
+    description: OMS4 incoming Telegram Bot API webhook.
+    x-oms-owner: OMS4
 paths:
   /v1/notifications/email:
     post:
@@ -303,6 +309,216 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notification-channels:
+    get:
+      operationId: oms4ListNotificationChannels
+      summary: List performer notification channels
+      description: Returns enabled notification channels with binding status, masked address, preferred flag, rank and the last successful daily statistics snapshot.
+      tags:
+        - notification_channels
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_channels
+      x-oms-plane: public
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Notification channels for the authenticated performer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationChannelList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notification-channels/preferred:
+    put:
+      operationId: oms4UpdatePreferredNotificationChannel
+      summary: Select the preferred notification channel
+      description: Persists the preferred channel for an active binding. Requires the offer_notifications consent claim.
+      tags:
+        - notification_channels
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_channels
+      x-oms-plane: public
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreferredChannelRequest'
+      responses:
+        '200':
+          description: Preferred channel saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreferredChannelResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notification-channels/telegram/link:
+    post:
+      operationId: oms4CreateTelegramLink
+      summary: Create a one-time Telegram binding link
+      description: Creates a one-time token stored only as a SHA-256 hash and returns a Telegram deep link. Requires the offer_notifications consent claim.
+      tags:
+        - notification_channels
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_channels
+      x-oms-plane: public
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Telegram link created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelegramLinkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          description: Link creation rate limit exceeded
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notification-channels/telegram/link/{link_id}/confirm:
+    post:
+      operationId: oms4ConfirmTelegramLink
+      summary: Confirm a Telegram binding from PWA
+      description: Activates the pending Telegram binding after /start was processed by the webhook worker. Requires the offer_notifications consent claim.
+      tags:
+        - notification_channels
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_channels
+      x-oms-plane: public
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LinkId'
+      responses:
+        '200':
+          description: Telegram binding confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelegramLinkConfirmResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          description: Link expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/notification-channels/telegram:
+    delete:
+      operationId: oms4DeleteTelegramBinding
+      summary: Disable the current Telegram binding
+      description: Disables active or pending Telegram bindings, rejects pending link tokens and clears the telegram preference when it was selected. Consent is not required.
+      tags:
+        - notification_channels
+      x-oms-owner: OMS4
+      x-oms-api-family: notification_channels
+      x-oms-plane: public
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Telegram binding disabled
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/webhooks/telegram:
+    post:
+      operationId: oms4TelegramWebhook
+      summary: Receive a Telegram Bot API update
+      description: Validates the secret header, stores the sanitized update in telegram_webhook_updates and returns 200 only after commit. Business processing happens in the webhook worker.
+      tags:
+        - telegram_webhook
+      x-oms-owner: OMS4
+      x-oms-api-family: telegram_webhook
+      x-oms-plane: public
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TelegramWebhookSecret'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - update_id
+              properties:
+                update_id:
+                  type: integer
+              additionalProperties: true
+      responses:
+        '200':
+          description: Update accepted and committed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelegramWebhookAck'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          description: Method not allowed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
 components:
   securitySchemes:
     bearerAuth:
@@ -372,11 +588,29 @@ components:
       description: Opaque cursor returned in X-Next-Cursor by the previous page.
       schema:
         type: string
+    LinkId:
+      name: link_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TelegramWebhookSecret:
+      name: X-Telegram-Bot-Api-Secret-Token
+      in: header
+      required: true
+      schema:
+        type: string
   headers:
     XNextCursor:
       description: Opaque cursor for the next page. The header is absent on the last page.
       schema:
         type: string
+    RetryAfter:
+      description: Seconds until the next Telegram link creation window starts.
+      schema:
+        type: integer
+        minimum: 1
   requestBodies:
     ManualProblemEventActionBody:
       required: true
@@ -696,6 +930,124 @@ components:
           type: string
           minLength: 1
           maxLength: 1000
+    NotificationChannelStats:
+      type: object
+      required:
+        - delivered
+        - responded
+        - response_rate
+        - median_response_seconds
+        - score
+      properties:
+        delivered:
+          type: integer
+          minimum: 0
+        responded:
+          type: integer
+          minimum: 0
+        response_rate:
+          type: [number, 'null']
+        median_response_seconds:
+          type: [number, 'null']
+        score:
+          type: number
+    NotificationChannelItem:
+      type: object
+      required:
+        - channel_code
+        - display_name
+        - status
+        - is_preferred
+        - address
+        - rank
+        - stats
+      properties:
+        channel_code:
+          type: string
+          example: email
+        display_name:
+          type: string
+          example: Email
+        status:
+          type: string
+          enum: [active, pending, blocked, disabled, not_bound]
+        is_preferred:
+          type: boolean
+        address:
+          type: [string, 'null']
+          example: i***@example.com
+        rank:
+          type: [integer, 'null']
+          minimum: 1
+        stats:
+          oneOf:
+            - $ref: '#/components/schemas/NotificationChannelStats'
+            - type: 'null'
+    NotificationChannelList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationChannelItem'
+    PreferredChannelRequest:
+      type: object
+      required:
+        - channel_code
+      additionalProperties: false
+      properties:
+        channel_code:
+          type: string
+          example: telegram
+    PreferredChannelResponse:
+      type: object
+      required:
+        - preferred_channel_code
+      properties:
+        preferred_channel_code:
+          type: string
+          example: telegram
+    TelegramLinkResponse:
+      type: object
+      required:
+        - link_id
+        - deep_link
+        - expires_at
+      properties:
+        link_id:
+          type: string
+          format: uuid
+        deep_link:
+          type: string
+          example: https://t.me/oms_offer_bot?start=opaque
+        expires_at:
+          type: string
+          format: date-time
+    TelegramLinkConfirmResponse:
+      type: object
+      required:
+        - channel_code
+        - status
+        - is_preferred
+      properties:
+        channel_code:
+          type: string
+          const: telegram
+        status:
+          type: string
+          const: active
+        is_preferred:
+          type: boolean
+    TelegramWebhookAck:
+      type: object
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+          const: true
     Error:
       type: object
       required:

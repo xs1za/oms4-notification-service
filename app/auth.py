@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from fastapi import Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 
 from app.settings import settings
 
@@ -37,10 +37,23 @@ class AuthKeysUnavailable(Exception):
     pass
 
 
+OFFER_NOTIFICATIONS_CONSENT = "offer_notifications"
+
+
 @dataclass(frozen=True)
 class OperatorContext:
     actor_id: str
     actor_name: str | None
+
+
+@dataclass(frozen=True)
+class PerformerContext:
+    person_id: int
+    consents: frozenset[str]
+
+    @property
+    def has_offer_notifications_consent(self) -> bool:
+        return OFFER_NOTIFICATIONS_CONSENT in self.consents
 
 
 def _base64url_decode(value: str) -> bytes:
@@ -265,6 +278,58 @@ def verify_user_token(
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     return verify_jwt(_bearer_token(authorization))
+
+
+def _performer_not_linked() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "code": "performer_account_not_linked",
+            "message": "Performer account is not linked to a person",
+        },
+    )
+
+
+def performer_context_from_claims(claims: dict[str, Any]) -> PerformerContext:
+    raw_person_id = claims.get("person_id")
+    if not isinstance(raw_person_id, str):
+        raise _performer_not_linked()
+    candidate = raw_person_id.strip()
+    if not candidate.isdigit():
+        raise _performer_not_linked()
+    try:
+        person_id = int(candidate)
+    except ValueError as exc:
+        raise _performer_not_linked() from exc
+    if person_id <= 0:
+        raise _performer_not_linked()
+    raw_consents = claims.get("consents")
+    if isinstance(raw_consents, list):
+        consents = frozenset(item for item in raw_consents if isinstance(item, str))
+    else:
+        consents = frozenset()
+    return PerformerContext(person_id=person_id, consents=consents)
+
+
+def get_performer_context(
+    authorization: Annotated[str | None, Header()] = None,
+) -> PerformerContext:
+    claims = verify_jwt(_bearer_token(authorization))
+    return performer_context_from_claims(claims)
+
+
+def require_offer_notifications_consent(
+    performer: Annotated[PerformerContext, Depends(get_performer_context)],
+) -> PerformerContext:
+    if not performer.has_offer_notifications_consent:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "consent_required",
+                "message": "offer_notifications consent is required",
+            },
+        )
+    return performer
 
 
 def _operator_roles(claims: dict[str, Any]) -> set[str]:

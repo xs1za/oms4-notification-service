@@ -6,11 +6,19 @@ SPEC_PATH = Path(__file__).resolve().parents[1] / "api" / "openapi.yaml"
 PUBLIC_PATH = "/v1/notifications/email"
 OPS_PREFIX = "/v1/notifications/problem-events"
 OPS_ACTION_SUFFIXES = {"reprocess", "ignore", "manual-review", "dlq"}
+CHANNELS_PREFIX = "/v1/notification-channels"
+WEBHOOK_PATH = "/v1/webhooks/telegram"
 EXPECTED_PATHS = {
     PUBLIC_PATH,
     OPS_PREFIX,
     f"{OPS_PREFIX}/{{problemEventId}}",
     *{f"{OPS_PREFIX}/{{problemEventId}}/{action}" for action in OPS_ACTION_SUFFIXES},
+    CHANNELS_PREFIX,
+    f"{CHANNELS_PREFIX}/preferred",
+    f"{CHANNELS_PREFIX}/telegram/link",
+    f"{CHANNELS_PREFIX}/telegram/link/{{link_id}}/confirm",
+    f"{CHANNELS_PREFIX}/telegram",
+    WEBHOOK_PATH,
 }
 
 
@@ -75,10 +83,9 @@ def test_public_operation_metadata_and_security():
 def test_ops_operations_metadata_security_and_roles():
     spec = load_spec()
     for method, path, operation in operations(spec):
-        if path == PUBLIC_PATH:
+        if not path.startswith(OPS_PREFIX):
             continue
         with_prefix = f"{method.upper()} {path}"
-        assert path.startswith(OPS_PREFIX), with_prefix
         assert operation["x-oms-owner"] == "OMS4", with_prefix
         assert (
             operation["x-oms-api-family"] == "notification_problem_events"
@@ -93,6 +100,35 @@ def test_ops_operations_metadata_security_and_roles():
         assert {"401", "403", "500", "503"}.issubset(
             operation["responses"]
         ), with_prefix
+
+
+def test_notification_channel_operations_metadata_and_security():
+    spec = load_spec()
+    matched = 0
+    for method, path, operation in operations(spec):
+        if not path.startswith(CHANNELS_PREFIX):
+            continue
+        matched += 1
+        with_prefix = f"{method.upper()} {path}"
+        assert operation["x-oms-owner"] == "OMS4", with_prefix
+        assert operation["x-oms-api-family"] == "notification_channels", with_prefix
+        assert operation["x-oms-plane"] == "public", with_prefix
+        assert operation["security"] == [{"bearerAuth": []}], with_prefix
+        assert {"401", "403", "500", "503"}.issubset(operation["responses"]), with_prefix
+    assert matched == 5
+
+
+def test_telegram_webhook_operation_metadata():
+    spec = load_spec()
+    operation = spec["paths"][WEBHOOK_PATH]["post"]
+    assert operation["x-oms-owner"] == "OMS4"
+    assert operation["x-oms-api-family"] == "telegram_webhook"
+    assert operation["x-oms-plane"] == "public"
+    assert operation["security"] == []
+    assert {"200", "400", "401", "405", "500"}.issubset(operation["responses"])
+    assert operation["parameters"] == [
+        {"$ref": "#/components/parameters/TelegramWebhookSecret"}
+    ]
 
 
 def test_problem_event_list_filters_and_cursor():
