@@ -17,6 +17,7 @@ spec:
         prometheus.io/port: "8000"
         prometheus.io/path: /metrics
     spec:
+      terminationGracePeriodSeconds: 30
       initContainers:
         - name: wait-postgres
           image: oms4:latest
@@ -42,6 +43,10 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
           resources:
             requests:
               cpu: 50m
@@ -102,6 +107,10 @@ spec:
                 name: oms4-config
             - secretRef:
                 name: oms4-secret
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
           resources:
             requests:
               cpu: 50m
@@ -142,6 +151,10 @@ spec:
                 name: oms4-config
             - secretRef:
                 name: oms4-secret
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
           resources:
             requests:
               cpu: 50m
@@ -175,6 +188,7 @@ spec:
         prometheus.io/port: "9101"
         prometheus.io/path: /metrics
     spec:
+      terminationGracePeriodSeconds: 30
       containers:
         - name: oms4-problem-event-relay
           image: oms4:latest
@@ -185,6 +199,10 @@ spec:
                 name: oms4-config
             - secretRef:
                 name: oms4-secret
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
           resources:
             requests:
               cpu: 50m
@@ -218,6 +236,7 @@ spec:
         prometheus.io/port: "9101"
         prometheus.io/path: /metrics
     spec:
+      terminationGracePeriodSeconds: 30
       containers:
         - name: oms4-audit-relay
           image: oms4:latest
@@ -228,6 +247,10 @@ spec:
                 name: oms4-config
             - secretRef:
                 name: oms4-secret
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
           resources:
             requests:
               cpu: 50m

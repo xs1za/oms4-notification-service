@@ -58,6 +58,25 @@ class Settings(BaseSettings):
     oms_audit_topic: str = "oms.audit.v1"
     database_url: str = "postgresql://oms4:oms4@oms4-postgres:5432/oms4"
     notification_template_code: str = "email.default"
+    kafka_performer_channels_group_id: str = "oms4.performer-channels"
+    kafka_performer_channels_auto_offset_reset: str = "latest"
+    kafka_handler_max_attempts: int = 3
+    telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_bot_token: str = ""
+    telegram_bot_username: str = ""
+    telegram_webhook_secret: str = ""
+    notification_encryption_key: str = ""
+    telegram_link_ttl_seconds: int = 900
+    telegram_link_rate_limit_per_minute: int = 10
+    telegram_webhook_max_attempts: int = 5
+    telegram_webhook_lease_seconds: int = 60
+    telegram_webhook_retry_delay_seconds: int = 30
+    telegram_webhook_batch_size: int = 100
+    notification_stats_window_days: int = 90
+    notification_stats_min_sample: int = 3
+    notification_stats_recalc_schedule: str = "0 4 * * *"
+    notification_stats_recalc_batch: int = 100
+    performer_consumer_max_attempts: int = 3
 
     @model_validator(mode="after")
     def validate_ops_auth_mode(self) -> "Settings":
@@ -67,6 +86,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 "OPS_AUTH_MODE=local_header is only allowed when APP_ENV=local"
             )
+        if self.kafka_performer_channels_auto_offset_reset not in {"earliest", "latest"}:
+            raise ValueError(
+                "KAFKA_PERFORMER_CHANNELS_AUTO_OFFSET_RESET must be one of: earliest, latest"
+            )
+        if self.app_env == "production" and not self.notification_encryption_key.strip():
+            raise ValueError("NOTIFICATION_ENCRYPTION_KEY is required in production")
         return self
 
 

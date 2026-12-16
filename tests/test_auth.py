@@ -282,8 +282,20 @@ class OpsAuthSettingsTest(unittest.TestCase):
                 Settings(app_env=app_env, ops_auth_mode="local_header")
 
     def test_non_local_environment_allows_jwt_mode(self):
-        loaded = Settings(app_env="production", ops_auth_mode="oms1_jwt")
+        loaded = Settings(
+            app_env="production",
+            ops_auth_mode="oms1_jwt",
+            notification_encryption_key="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        )
         self.assertEqual(loaded.ops_auth_mode, "oms1_jwt")
+
+    def test_production_requires_notification_encryption_key(self):
+        with self.assertRaises(ValidationError):
+            Settings(
+                app_env="production",
+                ops_auth_mode="oms1_jwt",
+                notification_encryption_key="",
+            )
 
     def test_local_environment_allows_jwt_mode(self):
         loaded = Settings(app_env="local", ops_auth_mode="oms1_jwt")

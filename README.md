@@ -230,3 +230,68 @@ kubectl -n oms port-forward svc/oms4 8004:80
 ```text
 http://localhost:8004/docs
 ```
+
+
+## Каналы уведомлений и Telegram
+
+OMS4 хранит реестр каналов (`email`, `telegram`), привязки персон, предпочтения, одноразовые токены Telegram, входящий ящик вебхука и входящий ящик событий персон. Миграция `app/migrations/003_notification_channels.sql` выполняется при старте API и создаёт таблицы каналов, привязок, статистики, доставки и входящих ящиков.
+
+### API
+
+Все маршруты требуют Bearer JWT пользователя с claim `person_id`. Отсутствие `person_id` возвращает `403 performer_account_not_linked`. Формат ошибок: `{"detail":{"code":"...","message":"..."}}`.
+
+| Метод | Backend path | Назначение |
+| --- | --- | --- |
+| GET | `/notification-channels` | Список включённых каналов, статус привязки, маскированный адрес, `is_preferred`, `rank` и последний суточный снимок статистики |
+| PUT | `/notification-channels/preferred` | Выбор основного канала, тело `{"channel_code":"telegram"}` |
+| POST | `/notification-channels/telegram/link` | Одноразовая ссылка `https://t.me/<bot>?start=<token>`, ответ `201` |
+| POST | `/notification-channels/telegram/link/{link_id}/confirm` | Подтверждение привязки из PWA |
+| DELETE | `/notification-channels/telegram` | Отвязка Telegram, ответ `204` |
+
+Создание ссылки, подтверждение привязки и выбор основного канала требуют согласия `offer_notifications` в claim `consents`; без согласия возвращается `409 consent_required`. Удаление привязки через `DELETE` доступно без согласия. Ссылка живёт `TELEGRAM_LINK_TTL_SECONDS` секунд, в базе хранится только SHA-256 хеш токена. Привязка остаётся `pending` до `confirm`; при отвязке адрес и хеш очищаются.
+
+### Вебхук Telegram
+
+`POST /webhooks/telegram` (публичный путь `/v1/webhooks/telegram`) проверяет заголовок `X-Telegram-Bot-Api-Secret-Token`, очищает payload от текста сообщения, `/start` токена и raw `chat_id` и вставляет строку в `telegram_webhook_updates` с `ON CONFLICT (update_id) DO NOTHING`. Ответ `200 {"ok":true}` возвращается только после коммита. Неверный секрет даёт `401 invalid_webhook_secret`, не POST — `405 method_not_allowed`, некорректное обновление — `400 invalid_update`, ошибка БД — `500 webhook_store_unavailable`.
+
+Воркер вебхука работает в потоке OMS4, забирает обновления пачками `FOR UPDATE SKIP LOCKED`, ставит lease на `TELEGRAM_WEBHOOK_LEASE_SECONDS` и увеличивает `attempts` до обработки. При ошибке до `TELEGRAM_WEBHOOK_MAX_ATTEMPTS` строка возвращается в `received` с задержкой `TELEGRAM_WEBHOOK_RETRY_DELAY_SECONDS`, после лимита переходит в `failed` и создаёт problem event. Успешный `/start <token>` создаёт `pending`-привязку и переводит токен в `chat_received`, бот отвечает пользователю; `confirm` из PWA переводит привязку в `active`, токен в `confirmed`.
+
+### Синхронизация персон
+
+Консьюмер группы `oms4.performer-channels` читает `people.performer.v1` и пишет события в `performer_event_inbox`. `people.performer_profile.changed` синхронизирует подтверждённый email: пустой email отключает привязку, смена адреса отключает старую и создаёт новую, конфликт с другой персоной фиксируется статусом `conflict` и problem event без перехвата адреса. Устаревшая версия события получает статус `ignored`. `people.merged` переносит привязки и предпочтение дубля на каноническую персону, объединяет счётчики статистики, помечает `calculated_at = NULL` для ближайшего суточного пересчёта, переносит `offer_notifications` и `telegram_link_tokens` дубля и удаляет строки дубля. Повтор `event_id` не применяется.
+
+### Настройки и секреты
+
+ConfigMap `k8s/configmap.yaml`:
+
+| Переменная | Значение по умолчанию |
+| --- | --- |
+| `KAFKA_PERFORMER_CHANNELS_GROUP_ID` | `oms4.performer-channels` |
+| `KAFKA_PERFORMER_CHANNELS_AUTO_OFFSET_RESET` | `latest` |
+| `TELEGRAM_BOT_USERNAME` | `oms_offer_bot` |
+| `TELEGRAM_API_BASE_URL` | `https://api.telegram.org` |
+| `TELEGRAM_LINK_TTL_SECONDS` | `900` |
+| `TELEGRAM_LINK_RATE_LIMIT_PER_MINUTE` | `10` |
+| `TELEGRAM_WEBHOOK_MAX_ATTEMPTS` | `5` |
+| `TELEGRAM_WEBHOOK_LEASE_SECONDS` | `60` |
+| `TELEGRAM_WEBHOOK_RETRY_DELAY_SECONDS` | `30` |
+| `NOTIFICATION_STATS_WINDOW_DAYS` | `90` |
+| `NOTIFICATION_STATS_MIN_SAMPLE` | `3` |
+| `NOTIFICATION_STATS_RECALC_SCHEDULE` | `0 4 * * *` |
+| `NOTIFICATION_STATS_RECALC_BATCH` | `100` |
+
+Secret `oms4-secret` должен содержать `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` и `NOTIFICATION_ENCRYPTION_KEY` (AES-GCM ключ, 32 байта в base64). В production без `NOTIFICATION_ENCRYPTION_KEY` сервис не стартует. Пример дополнения секрета:
+
+```powershell
+kubectl -n oms patch secret oms4-secret --type merge -p '{"stringData":{"TELEGRAM_BOT_TOKEN":"<bot-token>","TELEGRAM_WEBHOOK_SECRET":"<webhook-secret>","NOTIFICATION_ENCRYPTION_KEY":"<base64-32-bytes>"}}'
+```
+
+Адреса email и Telegram `chat_id` шифруются AES-GCM, в БД хранятся только шифротекст и SHA-256 хеш нормализованного адреса. Секреты, токены, `chat_id` и текст сообщений не логируются.
+
+### Метрики
+
+`GET /metrics` отдаёт `oms4_channel_binding_total{channel,status}`, `oms4_telegram_webhook_lag_seconds`, `oms4_telegram_webhook_failed_total{reason}` и `oms4_performer_channel_sync_total{result}`. Лаг вебхука считается по самому старому необработанному обновлению.
+
+### Остановка
+
+Потребители Kafka и воркер вебхука работают в не-daemon потоках и проверяют stop-event. При SIGTERM API перестаёт принимать новые сообщения, завершает текущую транзакцию и коммитит offset или `processed_at`, затем закрывает соединения. В `k8s/deployment.yaml` для основного pod и worker deployments заданы `terminationGracePeriodSeconds: 30` и `preStop` sleep 5 секунд.

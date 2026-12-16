@@ -1,6 +1,6 @@
 import logging
+import threading
 from datetime import datetime, timezone
-from threading import Thread
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -21,10 +21,15 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, EmailStr
 
 from app.auth import OperatorContext, get_operator_context, verify_user_token
+from app.channel_storage import channel_storage
 from app.healthcheck.router import router as healthcheck_router
 from app.kafka import consume_events, publish_event
 from app.logging_config import configure_logging
+from app.notification_channels import router as notification_channels_router
 from app.notification_storage import notification_storage
+from app.performer_consumer import start_performer_consumer
+from app.telegram_webhook import router as telegram_webhook_router
+from app.telegram_webhook import run_webhook_worker
 from app.problem_event_store import (
     InvalidCursor,
     ProblemEventNotFound,
@@ -58,9 +63,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(healthcheck_router)
+app.include_router(notification_channels_router)
+app.include_router(telegram_webhook_router)
 
 logger = logging.getLogger(__name__)
 shift_status_notification_decisions: list[dict] = []
+_shutdown_event = threading.Event()
+_background_threads: list[threading.Thread] = []
 
 ProblemEventStatus = Literal[
     "pending",
@@ -129,6 +138,7 @@ def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
 @app.get("/metrics", include_in_schema=False)
 def metrics() -> Response:
     refresh_problem_event_metrics()
+    channel_storage.refresh_metrics()
     return Response(content=generate_latest(METRICS_REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
@@ -186,15 +196,67 @@ def handle_shift_status_changed(event: dict, metadata: dict | None = None) -> No
         register_problem_event(event, exc, settings.service_name, metadata)
 
 
-def start_shift_status_consumer() -> None:
-    consume_events("operations.shift.status_changed", settings.kafka_shift_status_group_id, handle_shift_status_changed)
+def start_shift_status_consumer(stop_event: threading.Event | None = None) -> None:
+    consume_events(
+        "operations.shift.status_changed",
+        settings.kafka_shift_status_group_id,
+        handle_shift_status_changed,
+        stop_event=stop_event,
+    )
+
+
+def _run_background(name: str, target, stop_event: threading.Event) -> None:
+    try:
+        target(stop_event)
+    except Exception:  # noqa: BLE001 - keep the API process alive and log the failure.
+        logger.exception("Background worker stopped with an error", extra={"worker": name})
+
+
+def _start_thread(name: str, target, stop_event: threading.Event) -> threading.Thread:
+    thread = threading.Thread(
+        target=_run_background,
+        args=(name, target, stop_event),
+        name=name,
+        daemon=False,
+    )
+    thread.start()
+    _background_threads.append(thread)
+    return thread
 
 
 @app.on_event("startup")
 def start_consumers() -> None:
     notification_storage.migrate()
     problem_event_store.migrate()
-    Thread(target=start_shift_status_consumer, daemon=True).start()
+    channel_storage.migrate()
+    _background_threads.clear()
+    _shutdown_event.clear()
+    stop_event = _shutdown_event
+    _start_thread(
+        "shift-status-consumer",
+        lambda stop: start_shift_status_consumer(stop),
+        stop_event,
+    )
+    _start_thread(
+        "performer-channels-consumer",
+        lambda stop: start_performer_consumer(stop),
+        stop_event,
+    )
+    _start_thread(
+        "telegram-webhook-worker",
+        lambda stop: run_webhook_worker(stop),
+        stop_event,
+    )
+
+
+@app.on_event("shutdown")
+def stop_consumers() -> None:
+    _shutdown_event.set()
+    for thread in list(_background_threads):
+        thread.join(timeout=25)
+        if thread.is_alive():
+            logger.warning("Background worker did not stop before grace timeout", extra={"worker": thread.name})
+    _background_threads.clear()
 
 
 @app.get("/admin/problem-events")
