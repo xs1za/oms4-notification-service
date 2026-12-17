@@ -8,6 +8,7 @@ OPS_PREFIX = "/v1/notifications/problem-events"
 OPS_ACTION_SUFFIXES = {"reprocess", "ignore", "manual-review", "dlq"}
 CHANNELS_PREFIX = "/v1/notification-channels"
 WEBHOOK_PATH = "/v1/webhooks/telegram"
+OFFER_LINK_PATH = "/v1/offer-links/{token}"
 EXPECTED_PATHS = {
     PUBLIC_PATH,
     OPS_PREFIX,
@@ -19,6 +20,8 @@ EXPECTED_PATHS = {
     f"{CHANNELS_PREFIX}/telegram/link/{{link_id}}/confirm",
     f"{CHANNELS_PREFIX}/telegram",
     WEBHOOK_PATH,
+    OFFER_LINK_PATH,
+    f"{OFFER_LINK_PATH}/confirm",
 }
 
 
@@ -129,6 +132,24 @@ def test_telegram_webhook_operation_metadata():
     assert operation["parameters"] == [
         {"$ref": "#/components/parameters/TelegramWebhookSecret"}
     ]
+
+
+def test_offer_link_operations_are_anonymous_and_documented():
+    spec = load_spec()
+    follow = spec["paths"][OFFER_LINK_PATH]["get"]
+    confirm = spec["paths"][f"{OFFER_LINK_PATH}/confirm"]["post"]
+    for operation in (follow, confirm):
+        assert operation["x-oms-owner"] == "OMS4"
+        assert operation["x-oms-api-family"] == "offer_links"
+        assert operation["x-oms-plane"] == "public"
+        assert operation["security"] == []
+    assert "302" in follow["responses"]
+    assert "404" in follow["responses"]
+    assert "429" in follow["responses"]
+    assert "404" in confirm["responses"]
+    assert confirm["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/OfferLinkConfirmResponse"
+    }
 
 
 def test_problem_event_list_filters_and_cursor():

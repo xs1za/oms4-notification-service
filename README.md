@@ -295,3 +295,102 @@ kubectl -n oms patch secret oms4-secret --type merge -p '{"stringData":{"TELEGRA
 ### Остановка
 
 Потребители Kafka и воркер вебхука работают в не-daemon потоках и проверяют stop-event. При SIGTERM API перестаёт принимать новые сообщения, завершает текущую транзакцию и коммитит offset или `processed_at`, затем закрывает соединения. В `k8s/deployment.yaml` для основного pod и worker deployments заданы `terminationGracePeriodSeconds: 30` и `preStop` sleep 5 секунд.
+
+## Доставка офферов и ранжирование каналов
+
+OMS4 читает топик `operations.offer.v1` группой `oms4.offers`, дедуплицирует события в `offer_event_inbox`, применяет их по `aggregate_version` и хранит уведомления в `offer_notifications`, попытки в `notification_attempts`, статистику в `person_channel_stats`. Миграция `app/migrations/004_offer_delivery.sql` создаёт `offer_link_rate_limits` с индексом по `window_started_at`, добавляет `offer_notifications.error_code`, `notification_attempts.tracking_token_encrypted` и засевает активные шаблоны `offer.invitation.v1` для email и Telegram, если их ещё нет.
+
+### События оффера
+
+- `operations.offer.delivery_requested` создаёт уведомление и до двух попыток: основной и один запасной канал. Повтор с тем же `event_id` или `offer_id` не создаёт дублей. При отсутствии активных привязок уведомление переходит в `failed` с `error_code=no_active_channel`, попытки не создаются.
+- `operations.offer.viewed`, `won`, `declined` фиксируют первый ответ по минимальному `responded_at` (`viewed|accepted|declined`) и атрибутируют его по подтверждённому переходу либо единственной доставленной попытке. Без подтверждения и при двух доставленных попытках ответ получает `in_app_unattributed`.
+- `operations.offer.lost` переводит уведомление в `cancelled`, отменяет `queued`-попытки с `offer_lost` и сохраняет факт уже отправленных попыток.
+- Событие с capability URL в payload отклоняется как contract error, записывается в inbox со статусом `failed` и регистрируется в problem events без ссылки. Устаревшая версия получает `stale`, gap повторяется ограниченное число раз и затем фиксируется как `failed` с problem event.
+
+Capability URL запрашивается воркером у OMS5 `GET /internal/offers/{offer_id}/delivery-link` с сервисным JWT OMS4 из OMS1 `/auth/service-token` (scope `offers:delivery`). Токен кэшируется до истечения и обновляется при `401`. URL хранится только в `offer_notifications.offer_url_encrypted` под ключом `OFFER_URL_ENCRYPTION_KEY` и удаляется через `OFFER_URL_RETENTION_DAYS` после `expires_at`. При ротации ключа старые значения расшифровываются ключом `OFFER_URL_ENCRYPTION_KEY_PREVIOUS`, пока он задан; новый шифруется только текущим ключом.
+
+### Воркеры и очереди RabbitMQ
+
+Каналы работают отдельными процессами `python -m app.channel_worker` с `CHANNEL_CODE=email|telegram`. Конфигурация каналов описана в `app/channel_adapters.py`; email отправляется через существующий `app/email_delivery.py`, Telegram — через Bot API `sendMessage` с лимитами примерно 30 сообщений/сек на бота и 1 сообщение/сек в чат.
+
+Очереди и routing keys:
+
+- `oms4.channel.<code>.send` / `channel.<code>.send`;
+- `oms4.channel.<code>.retry` / `channel.<code>.retry` — durable retry-очередь с dead-letter возвратом в send;
+- `oms4.channel.<code>.dlq` / `channel.<code>.dlq` — DLQ через `oms.commands.dlx`.
+
+Воркер берёт аренду на `NOTIFICATION_SEND_LEASE_SECONDS=60`, увеличивает `send_count` до вызова провайдера (не более `NOTIFICATION_MAX_SEND_ATTEMPTS=2`), планирует retry с задержкой не меньше `max(retry_after, NOTIFICATION_PROVIDER_RETRY_DELAY_MS)` и после исчерпания лимита запускает следующий канал из `payload.channel_order`. Ответ `403` переводит привязку Telegram в `blocked` и запускает fallback. Активных попыток одновременно не более двух. Старые очереди `oms4.email.send`, `.retry`, `.dlq` и воркер `app.email_worker` не изменены.
+
+Фоновый реконсилер (`app/reconciler.py`, интервал `NOTIFICATION_RECONCILER_INTERVAL_SECONDS=30`) переопубликовывает зависшие `queued`-попытки старше `NOTIFICATION_REQUEUE_AFTER_SECONDS=60`, возвращает в очередь `sending` с истёкшей арендой при `send_count<2`, переводит такие попытки при `send_count=2` в `failed/send_ambiguous` с fallback, истекает уведомления по `expires_at`, отменяет `queued`-попытки любых нетерминальных уведомлений после `expires_at`, очищает сохранённые capability URL по сроку хранения и удаляет окна `offer_link_rate_limits` старше `OFFER_LINK_RATE_LIMIT_RETENTION_SECONDS`.
+
+### Трекинговые ссылки
+
+Публичные backend-маршруты (через gateway `/v1/offer-links`):
+
+| Метод | Backend path | Назначение |
+| --- | --- | --- |
+| GET | `/offer-links/{token}` | Зафиксировать `first_clicked_at`, проверить IP- и token-лимиты, вернуть `302` на capability URL с параметром `track=<token>` |
+| POST | `/offer-links/{token}/confirm` | Идемпотентно записать `confirmed_at` и пересчитать атрибуцию в пределах `NOTIFICATION_ATTRIBUTION_GRACE_SECONDS=300` |
+
+Каждая попытка получает случайный токен (`secrets.token_urlsafe(32)`). В базе хранятся только SHA-256 токена `tracking_token_hash` и шифрованный токен `tracking_token_encrypted` под ключом `OFFER_URL_ENCRYPTION_KEY`; для попыток, созданных до миграции 004, сохранён fallback на детерминированный HMAC-токен от `attempt_id`. Лимит `OFFER_LINK_RATE_LIMIT_PER_MINUTE=60` применяется независимо к SHA-256 нормализованного IP и к хешу токена в одной транзакции через `offer_link_rate_limits`; окно фиксированное на 60 секунд от первого запроса (`window_started_at`), при превышении возвращается `429 offer_link_rate_limited` с `Retry-After`. `Location`, токен и capability URL не логируются: access-лог Uvicorn включён, а фильтр `RedactOfferLinkAccessFilter` заменяет сегмент токена в `/offer-links/<token>` на `<redacted>`.
+
+### Статистика и суточный пересчёт
+
+Формулы `app/stats.py`: окно `NOTIFICATION_STATS_WINDOW_DAYS=90` по `sent_at`, `response_rate = responded_count / delivered_count`, `median_response_seconds` через `percentile_cont(0.5)`, `speed_score = 1 / (1 + median_response_seconds / 3600)`, `score = 0.6 * response_rate + 0.4 * speed_score`; `response_rate` и `speed_score` округляются до четырёх знаков до подстановки в `score`, затем `score` округляется до четырёх знаков. Это даёт пример из постановки `0.7028`. Пока у канала меньше `NOTIFICATION_STATS_MIN_SAMPLE=3` доставок, в API показывается нейтральная оценка `0.5`, но запасной канал выбирается по правилу сбора статистики (`delivered_count`, `last_backup_at`, `sort_order`, `code`), а после набора — по `score` последнего суточного снимка.
+
+Пересчёт выполняет CronJob `oms4-channel-stats-recalc` (`OMS4/k8s/cronjob-channel-stats.yaml`) в 04:00 UTC с `concurrencyPolicy: Forbid`, `startingDeadlineSeconds: 3600`, `backoffLimit: 1`. Процесс `python -m app.stats` берёт PostgreSQL advisory lock, выбирает строки с `calculated_at IS NULL` или датой UTC раньше текущей, обрабатывает пачки `NOTIFICATION_STATS_RECALC_BATCH=100` с `FOR UPDATE SKIP LOCKED` в отдельных коротких транзакциях. Доставка, ответ, подтверждение перехода и `people.merged` только помечают строки `calculated_at = NULL`; до следующего запуска ранжирование и API используют предыдущий снимок.
+
+### Настройки и секреты
+
+| Переменная | Значение по умолчанию | Назначение |
+| --- | --- | --- |
+| `KAFKA_OFFER_TOPIC` | `operations.offer.v1` | Топик событий оффера |
+| `KAFKA_OFFER_GROUP_ID` | `oms4.offers` | Consumer group OMS4 |
+| `KAFKA_OFFER_AUTO_OFFSET_RESET` | `earliest` | Начальная позиция группы |
+| `OFFER_CONSUMER_MAX_ATTEMPTS` | `3` | Попытки обработки gap до problem event |
+| `OFFER_URL_ENCRYPTION_KEY` | пусто (fallback на `NOTIFICATION_ENCRYPTION_KEY`) | AES-GCM ключ capability URL и токена трекинга |
+| `OFFER_URL_ENCRYPTION_KEY_PREVIOUS` | пусто | Предыдущий ключ для расшифровки при ротации |
+| `OFFER_URL_RETENTION_DAYS` | `7` | Хранение URL после `expires_at` |
+| `OFFER_LINK_BASE_URL` | `https://api.oms.test` | База трекинговой ссылки в сообщении |
+| `OFFER_LINK_RATE_LIMIT_PER_MINUTE` | `60` | Лимит GET ссылки по IP и токену |
+| `OFFER_LINK_RATE_LIMIT_RETENTION_SECONDS` | `3600` | Удаление старых окон `offer_link_rate_limits` |
+| `NOTIFICATION_SEND_LEASE_SECONDS` | `60` | Аренда отправки |
+| `NOTIFICATION_MAX_SEND_ATTEMPTS` | `2` | Максимум обращений к провайдеру на попытку |
+| `NOTIFICATION_PROVIDER_MAX_RETRIES` | `1` | Максимум retry провайдера |
+| `NOTIFICATION_PROVIDER_RETRY_DELAY_MS` | `30000` | Минимальная задержка retry |
+| `NOTIFICATION_ATTRIBUTION_GRACE_SECONDS` | `300` | Окно пересчёта атрибуции после ответа |
+| `NOTIFICATION_RECONCILER_INTERVAL_SECONDS` | `30` | Интервал реконсилера |
+| `NOTIFICATION_REQUEUE_AFTER_SECONDS` | `60` | Возраст `queued` для переопубликации |
+| `OMS5_INTERNAL_BASE_URL` | `http://oms5.oms.svc.cluster.local` | Внутренний endpoint OMS5 |
+| `OMS4_DELIVERY_REQUEST_TIMEOUT_SECONDS` | `5` | Timeout запросов к OMS1/OMS5 |
+
+Secret `oms4-secret` должен содержать `OFFER_URL_ENCRYPTION_KEY` (32 байта в base64) и при ротации `OFFER_URL_ENCRYPTION_KEY_PREVIOUS`. Пример манифеста секрета — `k8s/secret.yaml`. Метрики `/metrics`: `oms4_notification_attempt_total`, `oms4_notification_send_latency_seconds`, `oms4_offer_notification_failed_total`, `oms4_offer_response_unattributed_total`, `oms4_channel_binding_total`, `oms4_telegram_webhook_lag_seconds`, `oms4_stats_lag_seconds`, `oms4_offer_link_rate_limited_total`.
+
+### Отклонения и уточнения реализации
+
+- Канальные воркеры развёрнуты двумя Deployment'ами `oms4-channel-worker-email` и `oms4-channel-worker-telegram` вместо одного `oms4-channel-worker` с `CHANNEL_CODE`; оба запускают `python -m app.channel_worker`.
+- Вместо `basic_nack(requeue=false)` воркер публикует команду в retry/DLQ-очередь и подтверждает исходное сообщение `basic_ack`; поведение доставки и dead-letter эквивалентно.
+- Лимит ссылки использует фиксированное окно 60 секунд от `window_started_at`, а не скользящее окно по журналу запросов.
+- `record_attempt_sent` сохраняет факт `sent` и `provider_message_id`, если провайдер принял сообщение после истечения аренды; при активной чужой аренде результат игнорируется как `lease_lost`.
+- Consumer оффера, channel-воркеры, реконсилер и `python -m app.stats` при standalone-запуске выполняют нужные миграции; миграция `004_offer_delivery.sql` защищена PostgreSQL advisory lock.
+- Shutdown API использует общий бюджет 25 секунд на все фоновые потоки, а не отдельный таймаут на каждый поток.
+
+### Тесты
+
+Unit- и интеграционные тесты запускаются из каталога `OMS4`:
+
+```powershell
+..\.venv\Scripts\python.exe -m pytest tests -q
+```
+
+Интеграционные тесты требуют PostgreSQL через `DATABASE_URL`; без него они пропускаются. E2E-проверки включаются отдельно и поднимают реальные PostgreSQL, Kafka, RabbitMQ, SMTP MailHog и fake OMS1/OMS5/Telegram:
+
+```powershell
+$env:OMS4_E2E_DOCKER = "1"
+..\.venv\Scripts\python.exe -m pytest tests\e2e\test_offer_delivery_docker.py -v
+
+$env:OMS4_E2E_KIND = "1"
+..\.venv\Scripts\python.exe -m pytest tests\e2e\test_offer_delivery_kind.py -v
+```
+
+Kind-проверка собирает и загружает `oms4:latest` в кластер `oms-cluster`, применяет манифесты OMS4, временно поднимает fake-deps для OMS5 delivery-link и Telegram, проверяет полный поток, ссылки, атрибуцию, отмену, статистику и отсутствие токенов в логах, затем удаляет временные ресурсы и восстанавливает ConfigMap/Secret.

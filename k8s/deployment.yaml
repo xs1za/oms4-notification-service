@@ -259,6 +259,105 @@ spec:
               cpu: 250m
               memory: 256Mi
 ---
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oms4-channel-worker-email
+  namespace: oms
+  labels:
+    app: oms4-channel-worker-email
+    component: channel-worker
+    channel: email
+    service: oms4
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oms4-channel-worker-email
+  template:
+    metadata:
+      labels:
+        app: oms4-channel-worker-email
+        component: channel-worker
+        channel: email
+        service: oms4
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: oms4-channel-worker-email
+          image: oms4:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.channel_worker"]
+          env:
+            - name: CHANNEL_CODE
+              value: email
+          envFrom:
+            - configMapRef:
+                name: oms4-config
+            - secretRef:
+                name: oms4-secret
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oms4-channel-worker-telegram
+  namespace: oms
+  labels:
+    app: oms4-channel-worker-telegram
+    component: channel-worker
+    channel: telegram
+    service: oms4
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oms4-channel-worker-telegram
+  template:
+    metadata:
+      labels:
+        app: oms4-channel-worker-telegram
+        component: channel-worker
+        channel: telegram
+        service: oms4
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: oms4-channel-worker-telegram
+          image: oms4:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.channel_worker"]
+          env:
+            - name: CHANNEL_CODE
+              value: telegram
+          envFrom:
+            - configMapRef:
+                name: oms4-config
+            - secretRef:
+                name: oms4-secret
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
