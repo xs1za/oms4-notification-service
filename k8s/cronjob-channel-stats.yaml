@@ -1,0 +1,44 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: oms4-channel-stats-recalc
+  namespace: oms
+  labels:
+    app: oms4-channel-stats-recalc
+    component: channel-stats
+    service: oms4
+spec:
+  schedule: "0 4 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: oms4-channel-stats-recalc
+            component: channel-stats
+            service: oms4
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 30
+          containers:
+            - name: oms4-channel-stats-recalc
+              image: oms4:latest
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "app.stats"]
+              envFrom:
+                - configMapRef:
+                    name: oms4-config
+                - secretRef:
+                    name: oms4-secret
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 250m
+                  memory: 256Mi

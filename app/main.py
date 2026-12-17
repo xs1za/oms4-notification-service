@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -27,7 +28,14 @@ from app.kafka import consume_events, publish_event
 from app.logging_config import configure_logging
 from app.notification_channels import router as notification_channels_router
 from app.notification_storage import notification_storage
+from app.offer_delivery import (
+    offer_delivery_storage,
+    start_offer_consumer,
+)
+from app.offer_links import router as offer_links_router
 from app.performer_consumer import start_performer_consumer
+from app.reconciler import run_reconciler
+from app.stats import refresh_stats_lag_metrics
 from app.telegram_webhook import router as telegram_webhook_router
 from app.telegram_webhook import run_webhook_worker
 from app.problem_event_store import (
@@ -64,6 +72,7 @@ app.add_middleware(
 )
 app.include_router(healthcheck_router)
 app.include_router(notification_channels_router)
+app.include_router(offer_links_router)
 app.include_router(telegram_webhook_router)
 
 logger = logging.getLogger(__name__)
@@ -139,6 +148,7 @@ def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
 def metrics() -> Response:
     refresh_problem_event_metrics()
     channel_storage.refresh_metrics()
+    refresh_stats_lag_metrics()
     return Response(content=generate_latest(METRICS_REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
@@ -229,6 +239,7 @@ def start_consumers() -> None:
     notification_storage.migrate()
     problem_event_store.migrate()
     channel_storage.migrate()
+    offer_delivery_storage.migrate()
     _background_threads.clear()
     _shutdown_event.clear()
     stop_event = _shutdown_event
@@ -247,13 +258,26 @@ def start_consumers() -> None:
         lambda stop: run_webhook_worker(stop),
         stop_event,
     )
+    _start_thread(
+        "offer-delivery-consumer",
+        lambda stop: start_offer_consumer(stop),
+        stop_event,
+    )
+    _start_thread(
+        "offer-delivery-reconciler",
+        lambda stop: run_reconciler(stop),
+        stop_event,
+    )
 
 
 @app.on_event("shutdown")
 def stop_consumers() -> None:
     _shutdown_event.set()
+    deadline = time.monotonic() + 25.0
     for thread in list(_background_threads):
-        thread.join(timeout=25)
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining > 0:
+            thread.join(timeout=remaining)
         if thread.is_alive():
             logger.warning("Background worker did not stop before grace timeout", extra={"worker": thread.name})
     _background_threads.clear()

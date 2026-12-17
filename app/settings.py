@@ -77,6 +77,29 @@ class Settings(BaseSettings):
     notification_stats_recalc_schedule: str = "0 4 * * *"
     notification_stats_recalc_batch: int = 100
     performer_consumer_max_attempts: int = 3
+    # Offer delivery and channel ranking (OMS4-BACK-0006)
+    kafka_offer_topic: str = "operations.offer.v1"
+    kafka_offer_group_id: str = "oms4.offers"
+    kafka_offer_auto_offset_reset: str = "earliest"
+    offer_consumer_max_attempts: int = 3
+    offer_url_encryption_key: str = ""
+    offer_url_encryption_key_previous: str = ""
+    offer_url_retention_days: int = 7
+    offer_link_base_url: str = "https://api.oms.test"
+    offer_link_rate_limit_per_minute: int = 60
+    offer_link_rate_limit_retention_seconds: int = 3600
+    notification_send_lease_seconds: int = 60
+    notification_max_send_attempts: int = 2
+    notification_provider_max_retries: int = 1
+    notification_provider_retry_delay_ms: int = 30000
+    notification_attribution_grace_seconds: int = 300
+    notification_reconciler_interval_seconds: int = 30
+    notification_requeue_after_seconds: int = 60
+    oms5_internal_base_url: str = "http://oms5.oms.svc.cluster.local"
+    oms4_delivery_request_timeout_seconds: int = 5
+    channel_command_max_retries: int = 3
+    telegram_bot_messages_per_second: int = 30
+    telegram_chat_messages_per_second: int = 1
 
     @model_validator(mode="after")
     def validate_ops_auth_mode(self) -> "Settings":
@@ -92,6 +115,12 @@ class Settings(BaseSettings):
             )
         if self.app_env == "production" and not self.notification_encryption_key.strip():
             raise ValueError("NOTIFICATION_ENCRYPTION_KEY is required in production")
+        if self.kafka_offer_auto_offset_reset not in {"earliest", "latest"}:
+            raise ValueError("KAFKA_OFFER_AUTO_OFFSET_RESET must be one of: earliest, latest")
+        if self.notification_max_send_attempts < 1 or self.notification_max_send_attempts > 2:
+            raise ValueError("NOTIFICATION_MAX_SEND_ATTEMPTS must be between 1 and 2")
+        if self.offer_link_rate_limit_per_minute < 1:
+            raise ValueError("OFFER_LINK_RATE_LIMIT_PER_MINUTE must be positive")
         return self
 
 

@@ -17,6 +17,9 @@ tags:
   - name: telegram_webhook
     description: OMS4 incoming Telegram Bot API webhook.
     x-oms-owner: OMS4
+  - name: offer_links
+    description: OMS4 anonymous offer tracking links and transition confirmation.
+    x-oms-owner: OMS4
 paths:
   /v1/notifications/email:
     post:
@@ -519,8 +522,76 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /v1/offer-links/{token}:
+    get:
+      operationId: oms4FollowOfferLink
+      summary: Follow an offer tracking link
+      description: Records the first click, enforces independent IP and token rate limits, appends track=<token> to the capability URL and redirects with 302. Location, token and capability URL are not logged.
+      tags:
+        - offer_links
+      x-oms-owner: OMS4
+      x-oms-api-family: offer_links
+      x-oms-plane: public
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/OfferLinkToken'
+      responses:
+        '302':
+          description: Redirect to the capability URL with tracking parameter
+          headers:
+            Location:
+              description: Capability URL with track query parameter
+              required: true
+              schema:
+                type: string
+        '404':
+          description: Offer link was not found or is no longer active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Offer link rate limit exceeded
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/offer-links/{token}/confirm:
+    post:
+      operationId: oms4ConfirmOfferLink
+      summary: Confirm an offer link transition from the offer page
+      description: Idempotently records confirmed_at for the attempt and recalculates first-response attribution within the grace window.
+      tags:
+        - offer_links
+      x-oms-owner: OMS4
+      x-oms-api-family: offer_links
+      x-oms-plane: public
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/OfferLinkToken'
+      responses:
+        '200':
+          description: Transition confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfferLinkConfirmResponse'
+        '404':
+          description: Offer link was not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
 components:
   securitySchemes:
+    # Offer link endpoints are anonymous; bearerAuth is used by authenticated operations.
     bearerAuth:
       type: http
       scheme: bearer
@@ -601,6 +672,14 @@ components:
       required: true
       schema:
         type: string
+    OfferLinkToken:
+      name: token
+      in: path
+      required: true
+      description: Opaque tracking token from the offer message.
+      schema:
+        type: string
+        minLength: 1
   headers:
     XNextCursor:
       description: Opaque cursor for the next page. The header is absent on the last page.
@@ -1046,6 +1125,14 @@ components:
         - ok
       properties:
         ok:
+          type: boolean
+          const: true
+    OfferLinkConfirmResponse:
+      type: object
+      required:
+        - confirmed
+      properties:
+        confirmed:
           type: boolean
           const: true
     Error:

@@ -1,0 +1,171 @@
+x-oms4-environment: &oms4-environment
+  APP_ENV: local
+  OPS_AUTH_MODE: local_header
+  SERVICE_NAME: OMS4
+  DATABASE_URL: postgresql://oms4:oms4@postgres:5432/oms4
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_OFFER_TOPIC: operations.offer.v1
+  KAFKA_OFFER_GROUP_ID: oms4.offers
+  KAFKA_OFFER_AUTO_OFFSET_RESET: earliest
+  RABBITMQ_URL: amqp://oms:oms@rabbitmq:5672/%2F
+  RABBITMQ_EXCHANGE: oms.commands
+  RABBITMQ_DLX_EXCHANGE: oms.commands.dlx
+  SMTP_HOST: mailhog
+  SMTP_PORT: "1025"
+  EMAIL_FROM: noreply@oms.local
+  OMS1_AUTH_BASE_URL: http://fake-deps:8080
+  OMS1_JWKS_URL: http://fake-deps:8080/.well-known/jwks.json
+  SERVICE_CLIENT_ID: OMS4
+  SERVICE_CLIENT_SECRET: e2e-client-secret
+  OMS5_INTERNAL_BASE_URL: http://fake-deps:8080
+  OMS4_DELIVERY_REQUEST_TIMEOUT_SECONDS: "2"
+  TELEGRAM_API_BASE_URL: http://fake-deps:8080
+  TELEGRAM_BOT_TOKEN: e2e-bot-token
+  TELEGRAM_BOT_USERNAME: oms_offer_bot
+  NOTIFICATION_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  OFFER_URL_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  OFFER_URL_RETENTION_DAYS: "7"
+  OFFER_LINK_BASE_URL: http://127.0.0.1:${OMS4_E2E_APP_PORT:?OMS4_E2E_APP_PORT is required}
+  OFFER_LINK_RATE_LIMIT_PER_MINUTE: "60"
+  NOTIFICATION_SEND_LEASE_SECONDS: "5"
+  NOTIFICATION_MAX_SEND_ATTEMPTS: "2"
+  NOTIFICATION_PROVIDER_MAX_RETRIES: "1"
+  NOTIFICATION_PROVIDER_RETRY_DELAY_MS: "1000"
+  NOTIFICATION_ATTRIBUTION_GRACE_SECONDS: "300"
+  NOTIFICATION_RECONCILER_INTERVAL_SECONDS: "1"
+  NOTIFICATION_REQUEUE_AFTER_SECONDS: "1"
+  NOTIFICATION_STATS_WINDOW_DAYS: "90"
+  NOTIFICATION_STATS_MIN_SAMPLE: "3"
+  NOTIFICATION_STATS_RECALC_SCHEDULE: "0 4 * * *"
+  NOTIFICATION_STATS_RECALC_BATCH: "100"
+  CHANNEL_COMMAND_MAX_RETRIES: "3"
+  KAFKA_HANDLER_MAX_ATTEMPTS: "3"
+  OFFER_CONSUMER_MAX_ATTEMPTS: "3"
+  PERFORMER_CONSUMER_MAX_ATTEMPTS: "3"
+
+x-oms4-image: &oms4-image
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  image: ${OMS4_E2E_IMAGE:?OMS4_E2E_IMAGE is required}
+
+services:
+  postgres:
+    image: postgres:16.4-bookworm
+    environment:
+      POSTGRES_USER: oms4
+      POSTGRES_PASSWORD: oms4
+      POSTGRES_DB: oms4
+    ports:
+      - "${OMS4_E2E_DB_PORT:?OMS4_E2E_DB_PORT is required}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oms4 -d oms4"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  kafka:
+    image: apache/kafka:3.7.0
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1",
+        ]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: oms
+      RABBITMQ_DEFAULT_PASS: oms
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "${OMS4_E2E_MAILHOG_PORT:?OMS4_E2E_MAILHOG_PORT is required}:8025"
+
+  fake-deps:
+    image: python:3.11-slim-bookworm
+    volumes:
+      - ./support/fake_deps.py:/fake_deps.py:ro
+    command: ["python", "/fake_deps.py"]
+    ports:
+      - "${OMS4_E2E_FAKE_PORT:?OMS4_E2E_FAKE_PORT is required}:8080"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  oms4:
+    <<: *oms4-image
+    environment:
+      <<: *oms4-environment
+    ports:
+      - "${OMS4_E2E_APP_PORT:?OMS4_E2E_APP_PORT is required}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      fake-deps:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  oms4-channel-worker-email:
+    <<: *oms4-image
+    command: ["python", "-m", "app.channel_worker"]
+    environment:
+      <<: *oms4-environment
+      CHANNEL_CODE: email
+    depends_on:
+      oms4:
+        condition: service_healthy
+
+  oms4-channel-worker-telegram:
+    <<: *oms4-image
+    command: ["python", "-m", "app.channel_worker"]
+    environment:
+      <<: *oms4-environment
+      CHANNEL_CODE: telegram
+    depends_on:
+      oms4:
+        condition: service_healthy
