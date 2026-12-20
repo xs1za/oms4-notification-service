@@ -388,6 +388,8 @@ class NotificationSettingsResolverUnitTest(unittest.TestCase):
                     self.assertEqual(item["value"], 3)
                     self.assertEqual(item["default_value"], 3)
                     self.assertEqual(item["source"], "default")
+                    self.assertIsNone(item["updated_at"])
+                    self.assertIsNone(item["updated_by"])
                     self.assertEqual(
                         get_notification_setting_int("NOTIFICATION_STATS_MIN_SAMPLE"),
                         3,
@@ -420,6 +422,8 @@ class NotificationSettingsResolverUnitTest(unittest.TestCase):
                         )
                     self.assertEqual(item["value"], "https://api.oms.test")
                     self.assertEqual(item["source"], "default")
+                    self.assertIsNone(item["updated_at"])
+                    self.assertIsNone(item["updated_by"])
 
     def test_cache_ttl_and_injected_clock_and_metric(self):
         now = [100.0]

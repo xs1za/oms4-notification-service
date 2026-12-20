@@ -310,13 +310,15 @@ class NotificationSettingsApiValidationTest(unittest.TestCase):
         self.addCleanup(reset_cache)
 
     def _patch_as_admin(self, **kwargs):
+        headers = {"Authorization": f"Bearer {_token(['administrator'])}"}
+        headers.update(kwargs.pop("headers", {}))
         with (
             mock.patch.object(settings, "ops_auth_mode", "oms1_jwt"),
             mock.patch("app.auth._fetch_jwks", return_value=self.jwks),
         ):
             return self.client.patch(
                 SETTINGS_URL,
-                headers={"Authorization": f"Bearer {_token(['administrator'])}"},
+                headers=headers,
                 **kwargs,
             )
 
@@ -429,6 +431,28 @@ class NotificationSettingsApiValidationTest(unittest.TestCase):
                 "detail": {
                     "code": "unknown_setting",
                     "message": "Unknown notification setting: UNKNOWN_KEY",
+                }
+            },
+        )
+
+    def test_malformed_json_uses_notification_settings_error_contract(self):
+        with mock.patch(
+            "app.main.patch_notification_settings",
+            side_effect=AssertionError("handler must not run"),
+        ):
+            response = self._patch_as_admin(
+                content="{bad",
+                headers={"Content-Type": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json(),
+            {
+                "detail": {
+                    "code": "invalid_setting",
+                    "message": "PATCH body must be a valid JSON object",
+                    "field": "body",
                 }
             },
         )

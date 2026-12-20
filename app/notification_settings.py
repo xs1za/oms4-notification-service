@@ -603,9 +603,11 @@ def _item_from_descriptor(
         return item
 
     value, source_override, row = _effective_value(descriptor, overrides)
-    updated_at = row.get("updated_at") if row is not None else None
+    updated_at = (
+        row.get("updated_at") if source_override and row is not None else None
+    )
     updated_by = None
-    if row is not None:
+    if source_override and row is not None:
         updated_by = row.get("updated_by_user_name") or row.get("updated_by_user_id")
     return {
         "key": descriptor.key,

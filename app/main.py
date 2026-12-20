@@ -13,10 +13,12 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    RequestValidationError,
     Response,
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, EmailStr
@@ -161,6 +163,26 @@ def handle_notification_settings_error(
         status_code=exc.status_code,
         content={"detail": detail},
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation_error(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    if request.url.path.endswith("/admin/notification-settings") and any(
+        error.get("type") == "json_invalid" for error in exc.errors()
+    ):
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "detail": {
+                    "code": "invalid_setting",
+                    "message": "PATCH body must be a valid JSON object",
+                    "field": "body",
+                }
+            },
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.exception_handler(Exception)
