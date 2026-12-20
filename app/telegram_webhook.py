@@ -26,6 +26,10 @@ from app.channel_storage import (
     utcnow,
 )
 from app.notification_channels import send_telegram_message
+from app.notification_settings import (
+    get_notification_setting_int,
+    migrate_notification_settings,
+)
 from app.problem_events import EventProcessingError, register_problem_event
 from app.settings import settings
 
@@ -124,7 +128,9 @@ async def telegram_webhook_endpoint(request: Request) -> JSONResponse:
     if request.method != "POST":
         return _detail_error(405, "method_not_allowed", "Only POST is allowed")
     secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
-    expected = settings.telegram_webhook_secret
+    expected = (
+        settings.telegram_webhook_path_secret or settings.telegram_webhook_secret
+    )
     if not expected or not hmac.compare_digest(secret, expected):
         return _detail_error(401, "invalid_webhook_secret", "Invalid webhook secret")
 
@@ -345,7 +351,11 @@ def run_webhook_worker_once(
                 result["failed"] += 1
                 telegram_webhook_failed_total.labels(reason="retry_exhausted").inc()
                 current = channel_storage.get_webhook_update(update_id)
-                attempts = int(current["attempts"]) if current else settings.telegram_webhook_max_attempts
+                attempts = (
+                    int(current["attempts"])
+                    if current
+                    else get_notification_setting_int("TELEGRAM_WEBHOOK_MAX_ATTEMPTS")
+                )
                 _register_failed_problem_event(update_id, _safe_error_text(exc), attempts)
         else:
             if outcome == "processed":
@@ -385,6 +395,7 @@ def _main() -> None:
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     channel_storage.migrate()
+    migrate_notification_settings()
     run_webhook_worker(stop_event)
 
 

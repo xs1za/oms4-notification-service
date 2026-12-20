@@ -7,6 +7,7 @@ from typing import Any
 from prometheus_client import Counter, Gauge
 from psycopg.rows import dict_row
 
+from app.notification_settings import get_notification_setting_int
 from app.problem_events import METRICS_REGISTRY
 from app.settings import settings
 
@@ -124,6 +125,8 @@ class ChannelStatsRecalculator:
     def __init__(self, *, connection_factory=None, batch_size: int | None = None) -> None:
         self._connection_factory = connection_factory
         self.batch_size = batch_size
+        self._run_batch_limit: int | None = None
+        self._run_window_days: int | None = None
 
     def connection(self):
         if self._connection_factory is not None:
@@ -133,7 +136,11 @@ class ChannelStatsRecalculator:
         return psycopg.connect(settings.database_url, row_factory=dict_row)
 
     def _batch_limit(self) -> int:
-        return max(1, int(self.batch_size or settings.notification_stats_recalc_batch))
+        if self.batch_size is not None:
+            return max(1, int(self.batch_size))
+        if self._run_batch_limit is not None:
+            return self._run_batch_limit
+        return max(1, get_notification_setting_int("NOTIFICATION_STATS_RECALC_BATCH"))
 
     @staticmethod
     def _exclusion_sql(failed_keys: set[tuple[int, str]]) -> tuple[str, list[Any]]:
@@ -170,7 +177,11 @@ class ChannelStatsRecalculator:
     def _recalculate_row(self, connection: Any, row: dict[str, Any], now: datetime) -> None:
         person_id = int(row["person_id"])
         channel_code = str(row["channel_code"])
-        window_days = int(row.get("window_days") or settings.notification_stats_window_days)
+        window_days = (
+            self._run_window_days
+            if self._run_window_days is not None
+            else get_notification_setting_int("NOTIFICATION_STATS_WINDOW_DAYS")
+        )
         aggregate = connection.execute(
             """
             WITH bounds AS (
@@ -253,6 +264,19 @@ class ChannelStatsRecalculator:
             if not acquired:
                 logger.info("Channel stats recalculation skipped: advisory lock is held")
                 return {"acquired": False, "batches": 0, "rows_updated": 0, "failed_batches": 0}
+            self._run_batch_limit = max(
+                1,
+                int(
+                    self.batch_size
+                    if self.batch_size is not None
+                    else get_notification_setting_int(
+                        "NOTIFICATION_STATS_RECALC_BATCH"
+                    )
+                ),
+            )
+            self._run_window_days = int(
+                get_notification_setting_int("NOTIFICATION_STATS_WINDOW_DAYS")
+            )
             try:
                 while True:
                     batch_keys: list[tuple[int, str]] | None = None
@@ -295,6 +319,8 @@ class ChannelStatsRecalculator:
                     "failed_batches": failed_batches_count,
                 }
             finally:
+                self._run_batch_limit = None
+                self._run_window_days = None
                 try:
                     lock_connection.execute(
                         "SELECT pg_advisory_unlock(%s)",
@@ -329,11 +355,13 @@ def refresh_stats_lag_metrics(now: datetime | None = None) -> None:
 def main() -> int:
     from app.channel_storage import channel_storage
     from app.logging_config import configure_logging
+    from app.notification_settings import migrate_notification_settings
     from app.offer_delivery import offer_delivery_storage
 
     configure_logging()
     channel_storage.migrate()
     offer_delivery_storage.migrate()
+    migrate_notification_settings()
     result = ChannelStatsRecalculator().run()
     logger.info(
         "Channel stats recalculation finished",

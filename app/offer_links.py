@@ -12,9 +12,9 @@ from fastapi.responses import RedirectResponse
 from prometheus_client import Counter
 
 from app.channel_storage import channel_storage, sha256_hex, utcnow
+from app.notification_settings import get_notification_setting_int
 from app.offer_delivery import decrypt_offer_url, offer_delivery_storage
 from app.problem_events import METRICS_REGISTRY
-from app.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +88,10 @@ class OfferLinkService:
         if not token or len(token) > 512:
             raise OfferLinkNotFound()
         ip_hash = sha256_hex(normalize_ip(client_ip))
-        rate_limit = max(1, int(settings.offer_link_rate_limit_per_minute))
+        rate_limit = max(
+            1,
+            get_notification_setting_int("OFFER_LINK_RATE_LIMIT_PER_MINUTE"),
+        )
         try:
             with self._connection() as connection:
                 with connection.transaction():

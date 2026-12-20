@@ -116,6 +116,32 @@ POST /admin/problem-events/{problemEventId}/dlq
 
 OMS4 кэширует публичные ключи OMS1 по `kid`. Кэш обновляется по TTL и при появлении неизвестного `kid`, поэтому rotation поддерживается без запроса к OMS1 на каждый API call. При холодном кэше и недоступном JWKS source сервис отвечает `503` с кодом `auth_keys_unavailable`; при известном ключе в кэше запросы продолжают работать во время отказа OMS1. Authorization header и payload событий не логируются.
 
+## Настройки уведомлений OMS4
+
+OMS4 хранит runtime-настройки доставки в таблице `notification_settings` (миграция `app/migrations/005_notification_settings.sql`) и предоставляет ops API:
+
+| Метод | Gateway path | Backend path OMS4 | Роли |
+| --- | --- | --- | --- |
+| GET | `/v1/notification-settings` | `/admin/notification-settings` | `manager`, `supervisor`, `administrator` |
+| PATCH | `/v1/notification-settings` | `/admin/notification-settings` | только `administrator` |
+
+В `OPS_AUTH_MODE=oms1_jwt` отсутствующий или невалидный JWT возвращает `401 invalid_token`. GET без роли оператора возвращает `403 operator_role_required`, PATCH без роли `administrator` — `403 administrator_role_required`. В локальном режиме `local_header` используется `X-Operational-Role: operations`. Формат ошибок: `{"detail":{"code":"...","message":"..."}}`; для `invalid_setting` добавляется `detail.field`.
+
+`GET` возвращает `200` со списком `items` в стабильном порядке: редактируемые `runtime`-настройки, редактируемые настройки `next_run`, read-only расписание CronJob и read-only секреты. Для редактируемой настройки отдаются `key`, `value`, `default_value`, `type`, `editable`, `source` (`override` или `default`), `apply_mode`, `apply_comment`, `constraints`, `updated_at` в UTC RFC 3339 и `updated_by`. Значение по умолчанию берётся из ENV/ConfigMap, а при отсутствии — из реестра OMS4. Приоритет значений: override в `notification_settings` → ENV/ConfigMap через `settings` → значение по умолчанию. Некорректный сохранённый override не применяется: GET и resolver возвращают значение по умолчанию и пишут warning в лог.
+
+Для секретов `TELEGRAM_WEBHOOK_PATH_SECRET`, `TELEGRAM_BOT_TOKEN`, `NOTIFICATION_ENCRYPTION_KEY` и `OFFER_URL_ENCRYPTION_KEY` отдаются только `value: null`, `configured: true|false`, `type: "secret"`, `editable: false`, `apply_mode: "secret_restart"` и `apply_comment`; значения секретов не попадают в API, аудит и логи. `NOTIFICATION_STATS_RECALC_SCHEDULE` отдаётся только для просмотра с `type: "cron"`, `source: "default"` и `apply_mode: "kubernetes_manifest"`; его значение задаётся в `spec.schedule` CronJob `oms4-channel-stats-recalc`.
+
+`PATCH` принимает JSON-объект `{ "<KEY>": <value> }`, содержащий только редактируемые несекретные настройки. Пустое тело возвращает `422 empty_patch`, неизвестный ключ — `422 unknown_setting`, попытка изменить секрет или расписание CronJob — `422 setting_not_editable`, неверный тип, диапазон или URL — `422 invalid_setting` с `detail.field`. Все ключи и значения проверяются до записи; затем overrides и audit-событие сохраняются в одной транзакции. Значение `null` удаляет override и возвращает значение по умолчанию. Успешный ответ `200` содержит полный список в формате GET; локальный кэш resolver инвалидируется после коммита, остальные pod и worker-процессы видят изменения в пределах `NOTIFICATION_SETTINGS_CACHE_TTL_SECONDS=30` секунд.
+
+| `apply_mode` | Где применяется | Комментарий для web-интерфейса |
+| --- | --- | --- |
+| `runtime` | Новые операции в работающем OMS4 без перезапуска | `Применяется к новым операциям в течение 30 секунд без перезапуска OMS4` |
+| `next_run` | Следующий запуск CronJob пересчёта статистики | `Применяется при следующем запуске CronJob; перезапуск OMS4 не требуется` |
+| `kubernetes_manifest` | Только Kubernetes-манифест CronJob | `Меняется в CronJob oms4-channel-stats-recalc через kubectl apply; API только показывает значение` |
+| `secret_restart` | Secret `oms4-secret` и `rollout restart` pod OMS4 | `Хранится в Secret oms4-secret; измените Secret и перезапустите pod OMS4` |
+
+После успешного PATCH в `audit_outbox` пишется событие `notification_settings.updated` с `actor_id`, `actor_name`, `trace_id`, списками запрошенных и изменённых ключей и старыми/новыми значениями и источниками только для несекретных настроек. JWT, заголовки авторизации и значения секретов в событие не включаются. Метрики: `oms4_notification_settings_patch_total{result}` и `oms4_notification_settings_cache_age_seconds`; `/metrics` обновляет возраст кэша при scraping.
+
 ## Переменные окружения
 
 | Переменная | Значение по умолчанию | Назначение |
@@ -150,6 +176,8 @@ OMS4 кэширует публичные ключи OMS1 по `kid`. Кэш об
 | `PROBLEM_EVENTS_RETRY_1H_QUEUE` | `problem-events.retry.1h` | Retry queue 1 час |
 | `PROBLEM_EVENTS_REPROCESS_QUEUE` | `problem-events.reprocess` | Очередь автоматической повторной обработки |
 | `PROBLEM_EVENTS_MANUAL_REPROCESS_QUEUE` | `problem-events.reprocess.manual` | Очередь ручной повторной обработки |
+| `NOTIFICATION_SETTINGS_CACHE_TTL_SECONDS` | `30` | TTL кэша overrides resolver; `0` отключает кэш |
+| `NOTIFICATION_MAX_ACTIVE_ATTEMPTS` | `2` | Максимум одновременно активных попыток уведомления |
 
 ## Локальный запуск
 
@@ -280,10 +308,10 @@ ConfigMap `k8s/configmap.yaml`:
 | `NOTIFICATION_STATS_RECALC_SCHEDULE` | `0 4 * * *` |
 | `NOTIFICATION_STATS_RECALC_BATCH` | `100` |
 
-Secret `oms4-secret` должен содержать `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` и `NOTIFICATION_ENCRYPTION_KEY` (AES-GCM ключ, 32 байта в base64). В production без `NOTIFICATION_ENCRYPTION_KEY` сервис не стартует. Пример дополнения секрета:
+Secret `oms4-secret` должен содержать `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_PATH_SECRET` (устаревшее имя `TELEGRAM_WEBHOOK_SECRET` поддерживается как fallback) и `NOTIFICATION_ENCRYPTION_KEY` (AES-GCM ключ, 32 байта в base64). В production без `NOTIFICATION_ENCRYPTION_KEY` сервис не стартует. Пример дополнения секрета:
 
 ```powershell
-kubectl -n oms patch secret oms4-secret --type merge -p '{"stringData":{"TELEGRAM_BOT_TOKEN":"<bot-token>","TELEGRAM_WEBHOOK_SECRET":"<webhook-secret>","NOTIFICATION_ENCRYPTION_KEY":"<base64-32-bytes>"}}'
+kubectl -n oms patch secret oms4-secret --type merge -p '{"stringData":{"TELEGRAM_BOT_TOKEN":"<bot-token>","TELEGRAM_WEBHOOK_PATH_SECRET":"<webhook-secret>","NOTIFICATION_ENCRYPTION_KEY":"<base64-32-bytes>"}}'
 ```
 
 Адреса email и Telegram `chat_id` шифруются AES-GCM, в БД хранятся только шифротекст и SHA-256 хеш нормализованного адреса. Секреты, токены, `chat_id` и текст сообщений не логируются.

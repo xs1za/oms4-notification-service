@@ -20,6 +20,11 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from app.notification_settings import (
+    get_notification_setting_int,
+    get_notification_setting_str,
+    migrate_notification_settings,
+)
 from app.problem_events import METRICS_REGISTRY
 from app.settings import settings
 
@@ -222,7 +227,11 @@ def resolve_channels_from_rows(
     min_sample: int | None = None,
 ) -> dict[str, Any]:
     """Pure implementation of resolve_notification_channels(person_id, now)."""
-    sample = settings.notification_stats_min_sample if min_sample is None else min_sample
+    sample = (
+        get_notification_setting_int("NOTIFICATION_STATS_MIN_SAMPLE")
+        if min_sample is None
+        else min_sample
+    )
     if not active_channels:
         return {"primary": None, "backup": None, "fallback_order": []}
     ordered = sorted(active_channels, key=lambda item: (int(item["sort_order"]), str(item["code"])))
@@ -294,7 +303,7 @@ def _stats_payload(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if delivered <= 0:
         return None
     score = _as_float(row.get("score")) or 0.0
-    if delivered < settings.notification_stats_min_sample:
+    if delivered < get_notification_setting_int("NOTIFICATION_STATS_MIN_SAMPLE"):
         score = 0.5
     return {
         "delivered": delivered,
@@ -314,6 +323,7 @@ class ChannelStorage:
     def migrate(self) -> None:
         with self.connection() as connection:
             connection.execute(MIGRATION_PATH.read_text(encoding="utf-8"))
+        migrate_notification_settings()
 
     def check(self) -> None:
         with self.connection() as connection:
@@ -465,7 +475,9 @@ class ChannelStorage:
     ) -> dict[str, Any]:
         moment = now or utcnow()
         bot_token = settings.telegram_bot_token.strip()
-        bot_username = settings.telegram_bot_username.strip().lstrip("@")
+        bot_username = (
+            get_notification_setting_str("TELEGRAM_BOT_USERNAME").strip().lstrip("@")
+        )
         if not bot_token or not bot_username:
             raise TelegramUnavailable()
         with self.connection() as connection:
@@ -494,7 +506,9 @@ class ChannelStorage:
                     raise LinkRateLimited(max(1, retry_after))
                 raw_token = secrets.token_urlsafe(32)
                 link_id = uuid4()
-                expires_at = moment + timedelta(seconds=settings.telegram_link_ttl_seconds)
+                expires_at = moment + timedelta(
+                    seconds=get_notification_setting_int("TELEGRAM_LINK_TTL_SECONDS")
+                )
                 connection.execute(
                     """
                     INSERT INTO telegram_link_tokens (
@@ -914,7 +928,9 @@ class ChannelStorage:
                 if row is None:
                     return "missing"
                 attempts = int(row["attempts"] or 0)
-                if attempts < settings.telegram_webhook_max_attempts:
+                if attempts < get_notification_setting_int(
+                    "TELEGRAM_WEBHOOK_MAX_ATTEMPTS"
+                ):
                     delay = (
                         retry_after
                         if retry_after is not None

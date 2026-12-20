@@ -47,6 +47,12 @@ class OperatorContext:
 
 
 @dataclass(frozen=True)
+class OperatorAccess:
+    context: OperatorContext
+    roles: frozenset[str]
+
+
+@dataclass(frozen=True)
 class PerformerContext:
     person_id: int
     consents: frozenset[str]
@@ -339,10 +345,10 @@ def _operator_roles(claims: dict[str, Any]) -> set[str]:
     return {role for role in roles if isinstance(role, str)}
 
 
-def get_operator_context(
+def resolve_operator_access(
     x_operational_role: Annotated[str | None, Header()] = None,
     authorization: Annotated[str | None, Header()] = None,
-) -> OperatorContext:
+) -> OperatorAccess:
     if settings.ops_auth_mode == "local_header":
         if settings.app_env != "local":
             raise HTTPException(
@@ -360,26 +366,63 @@ def get_operator_context(
                     "message": "Operations role is required",
                 },
             )
-        return OperatorContext(actor_id=LOCAL_OPERATIONS_ROLE, actor_name=None)
+        return OperatorAccess(
+            context=OperatorContext(actor_id=LOCAL_OPERATIONS_ROLE, actor_name=None),
+            roles=frozenset(OPERATOR_ROLES),
+        )
 
     if settings.ops_auth_mode == "oms1_jwt":
         principal = verify_jwt(_bearer_token(authorization))
-        if not OPERATOR_ROLES.intersection(_operator_roles(principal)):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "code": "operator_role_required",
-                    "message": "Operator role is required",
-                },
-            )
         actor_id = str(principal["uid"])
         actor_name = principal.get("sub")
-        return OperatorContext(
-            actor_id=actor_id,
-            actor_name=actor_name if isinstance(actor_name, str) else None,
+        return OperatorAccess(
+            context=OperatorContext(
+                actor_id=actor_id,
+                actor_name=actor_name if isinstance(actor_name, str) else None,
+            ),
+            roles=frozenset(_operator_roles(principal)),
         )
 
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail={"code": "configuration_error", "message": "Unsupported OPS_AUTH_MODE"},
     )
+
+
+def get_operator_access(
+    x_operational_role: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> OperatorAccess:
+    access = resolve_operator_access(x_operational_role, authorization)
+    if not OPERATOR_ROLES.intersection(access.roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "operator_role_required",
+                "message": "Operator role is required",
+            },
+        )
+    return access
+
+
+def get_administrator_access(
+    x_operational_role: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> OperatorAccess:
+    access = resolve_operator_access(x_operational_role, authorization)
+    if "administrator" not in access.roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "administrator_role_required",
+                "message": "Administrator role is required",
+            },
+        )
+    return access
+
+
+def get_operator_context(
+    x_operational_role: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> OperatorContext:
+    return get_operator_access(x_operational_role, authorization).context

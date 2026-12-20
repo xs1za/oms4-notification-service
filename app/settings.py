@@ -63,9 +63,11 @@ class Settings(BaseSettings):
     kafka_handler_max_attempts: int = 3
     telegram_api_base_url: str = "https://api.telegram.org"
     telegram_bot_token: str = ""
-    telegram_bot_username: str = ""
+    telegram_bot_username: str = "oms_offer_bot"
     telegram_webhook_secret: str = ""
+    telegram_webhook_path_secret: str = ""
     notification_encryption_key: str = ""
+    notification_settings_cache_ttl_seconds: int = 30
     telegram_link_ttl_seconds: int = 900
     telegram_link_rate_limit_per_minute: int = 10
     telegram_webhook_max_attempts: int = 5
@@ -89,6 +91,7 @@ class Settings(BaseSettings):
     offer_link_rate_limit_per_minute: int = 60
     offer_link_rate_limit_retention_seconds: int = 3600
     notification_send_lease_seconds: int = 60
+    notification_max_active_attempts: int = 2
     notification_max_send_attempts: int = 2
     notification_provider_max_retries: int = 1
     notification_provider_retry_delay_ms: int = 30000
@@ -117,8 +120,12 @@ class Settings(BaseSettings):
             raise ValueError("NOTIFICATION_ENCRYPTION_KEY is required in production")
         if self.kafka_offer_auto_offset_reset not in {"earliest", "latest"}:
             raise ValueError("KAFKA_OFFER_AUTO_OFFSET_RESET must be one of: earliest, latest")
-        if self.notification_max_send_attempts < 1 or self.notification_max_send_attempts > 2:
-            raise ValueError("NOTIFICATION_MAX_SEND_ATTEMPTS must be between 1 and 2")
+        if self.notification_max_send_attempts < 1 or self.notification_max_send_attempts > 5:
+            raise ValueError("NOTIFICATION_MAX_SEND_ATTEMPTS must be between 1 and 5")
+        if self.notification_max_active_attempts < 1 or self.notification_max_active_attempts > 2:
+            raise ValueError("NOTIFICATION_MAX_ACTIVE_ATTEMPTS must be between 1 and 2")
+        if self.notification_settings_cache_ttl_seconds < 0:
+            raise ValueError("NOTIFICATION_SETTINGS_CACHE_TTL_SECONDS must not be negative")
         if self.offer_link_rate_limit_per_minute < 1:
             raise ValueError("OFFER_LINK_RATE_LIMIT_PER_MINUTE must be positive")
         return self

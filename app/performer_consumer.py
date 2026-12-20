@@ -19,6 +19,7 @@ from app.channel_storage import (
     utcnow,
 )
 from app.kafka import consume_events
+from app.notification_settings import get_notification_setting_int
 from app.problem_events import EventProcessingError, register_problem_event
 from app.settings import settings
 
@@ -278,7 +279,11 @@ def _merge_stats(
             ON CONFLICT (person_id, channel_code)
             DO UPDATE SET calculated_at = NULL
             """,
-            (canonical_person_id, channel, settings.notification_stats_window_days),
+            (
+                canonical_person_id,
+                channel,
+                get_notification_setting_int("NOTIFICATION_STATS_WINDOW_DAYS"),
+            ),
         )
     connection.execute(
         """

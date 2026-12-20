@@ -7,6 +7,7 @@ PUBLIC_PATH = "/v1/notifications/email"
 OPS_PREFIX = "/v1/notifications/problem-events"
 OPS_ACTION_SUFFIXES = {"reprocess", "ignore", "manual-review", "dlq"}
 CHANNELS_PREFIX = "/v1/notification-channels"
+SETTINGS_PATH = "/v1/notification-settings"
 WEBHOOK_PATH = "/v1/webhooks/telegram"
 OFFER_LINK_PATH = "/v1/offer-links/{token}"
 EXPECTED_PATHS = {
@@ -19,6 +20,7 @@ EXPECTED_PATHS = {
     f"{CHANNELS_PREFIX}/telegram/link",
     f"{CHANNELS_PREFIX}/telegram/link/{{link_id}}/confirm",
     f"{CHANNELS_PREFIX}/telegram",
+    SETTINGS_PATH,
     WEBHOOK_PATH,
     OFFER_LINK_PATH,
     f"{OFFER_LINK_PATH}/confirm",
@@ -119,6 +121,83 @@ def test_notification_channel_operations_metadata_and_security():
         assert operation["security"] == [{"bearerAuth": []}], with_prefix
         assert {"401", "403", "500", "503"}.issubset(operation["responses"]), with_prefix
     assert matched == 5
+
+
+def test_notification_settings_operations_metadata_security_and_roles():
+    spec = load_spec()
+    path_item = spec["paths"][SETTINGS_PATH]
+    assert set(path_item) == {"get", "patch"}
+
+    get_operation = path_item["get"]
+    assert get_operation["operationId"] == "oms4ListNotificationSettings"
+    assert get_operation["tags"] == ["notification_settings"]
+    assert get_operation["x-oms-owner"] == "OMS4"
+    assert get_operation["x-oms-api-family"] == "notification_settings"
+    assert get_operation["x-oms-plane"] == "ops"
+    assert get_operation["x-oms-operator-roles"] == [
+        "manager",
+        "supervisor",
+        "administrator",
+    ]
+    assert get_operation["security"] == [{"bearerAuth": []}]
+    assert get_operation["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ] == {"$ref": "#/components/schemas/NotificationSettingsResponse"}
+    assert {"401", "403", "500", "503"}.issubset(get_operation["responses"])
+
+    patch_operation = path_item["patch"]
+    assert patch_operation["operationId"] == "oms4PatchNotificationSettings"
+    assert patch_operation["tags"] == ["notification_settings"]
+    assert patch_operation["x-oms-owner"] == "OMS4"
+    assert patch_operation["x-oms-api-family"] == "notification_settings"
+    assert patch_operation["x-oms-plane"] == "ops"
+    assert patch_operation["x-oms-operator-roles"] == ["administrator"]
+    assert patch_operation["security"] == [{"bearerAuth": []}]
+    assert patch_operation["requestBody"]["required"] is True
+    assert patch_operation["requestBody"]["content"]["application/json"][
+        "schema"
+    ] == {"$ref": "#/components/schemas/NotificationSettingsPatch"}
+    assert patch_operation["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ] == {"$ref": "#/components/schemas/NotificationSettingsResponse"}
+    assert {"401", "403", "422", "500", "503"}.issubset(
+        patch_operation["responses"]
+    )
+
+
+def test_notification_settings_schemas_keep_secrets_masked():
+    schemas = load_spec()["components"]["schemas"]
+    assert schemas["NotificationSettingsPatch"]["minProperties"] == 1
+    editable = schemas["NotificationSettingEditable"]
+    assert editable["required"] == [
+        "key",
+        "value",
+        "default_value",
+        "type",
+        "editable",
+        "source",
+        "apply_mode",
+        "apply_comment",
+        "constraints",
+        "updated_at",
+        "updated_by",
+    ]
+    secret = schemas["NotificationSettingSecret"]
+    assert secret["properties"]["value"] == {"type": "null"}
+    assert set(secret["properties"]) == {
+        "key",
+        "value",
+        "configured",
+        "type",
+        "editable",
+        "apply_mode",
+        "apply_comment",
+    }
+    assert schemas["NotificationSettingItem"]["oneOf"] == [
+        {"$ref": "#/components/schemas/NotificationSettingEditable"},
+        {"$ref": "#/components/schemas/NotificationSettingReadOnly"},
+        {"$ref": "#/components/schemas/NotificationSettingSecret"},
+    ]
 
 
 def test_telegram_webhook_operation_metadata():
