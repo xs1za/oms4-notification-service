@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -486,6 +487,49 @@ class NotificationSettingsApiValidationTest(unittest.TestCase):
             manager.json()["detail"]["code"], "administrator_role_required"
         )
         self.assertEqual(_patch_metric("invalid_setting"), before)
+
+    def test_patch_database_work_runs_outside_event_loop(self):
+        offloaded = False
+
+        def fake_patch(payload, **kwargs):
+            nonlocal offloaded
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                offloaded = True
+            else:
+                offloaded = False
+            return {"items": []}
+
+        with mock.patch(
+            "app.main.patch_notification_settings",
+            side_effect=fake_patch,
+        ):
+            response = self._patch_as_admin(
+                json={"NOTIFICATION_STATS_MIN_SAMPLE": 5}
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(offloaded)
+
+    def test_generated_openapi_documents_patch_request_body(self):
+        operation = app.openapi()["paths"]["/admin/notification-settings"]["patch"]
+        request_body = operation.get("requestBody")
+        self.assertIsNotNone(request_body)
+        self.assertTrue(request_body["required"])
+        schema = request_body["content"]["application/json"]["schema"]
+        self.assertEqual(schema["type"], "object")
+        self.assertEqual(schema["minProperties"], 1)
+        self.assertEqual(
+            schema["additionalProperties"],
+            {
+                "oneOf": [
+                    {"type": "integer"},
+                    {"type": "string"},
+                    {"type": "null"},
+                ]
+            },
+        )
 
 
 class NotificationSettingsApiMetricsTest(unittest.TestCase):

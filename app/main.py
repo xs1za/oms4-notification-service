@@ -17,6 +17,7 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -106,6 +107,35 @@ ProblemEventStatus = Literal[
     "manual_review",
 ]
 ProblemEventErrorType = Literal["technical", "business", "contract"]
+
+NOTIFICATION_SETTINGS_PATCH_OPENAPI: dict[str, Any] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "description": (
+                        "Map of notification setting keys to new values. "
+                        "A null value resets the setting to its default."
+                    ),
+                    "minProperties": 1,
+                    "additionalProperties": {
+                        "oneOf": [
+                            {"type": "integer"},
+                            {"type": "string"},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "example": {
+                    "NOTIFICATION_STATS_RECALC_BATCH": 200,
+                    "NOTIFICATION_STATS_MIN_SAMPLE": 5,
+                },
+            }
+        },
+    }
+}
 
 
 class EmailNotification(BaseModel):
@@ -345,7 +375,10 @@ def _notification_settings_admin(
     return access
 
 
-@app.patch("/admin/notification-settings")
+@app.patch(
+    "/admin/notification-settings",
+    openapi_extra=NOTIFICATION_SETTINGS_PATCH_OPENAPI,
+)
 async def patch_notification_settings_api(
     operator: Annotated[OperatorAccess, Depends(_notification_settings_admin)],
     trace_id: Annotated[str, Depends(get_request_trace_id)],
@@ -364,7 +397,8 @@ async def patch_notification_settings_api(
                 "PATCH body must be a valid JSON object",
                 field="body",
             ) from exc
-    return patch_notification_settings(
+    return await run_in_threadpool(
+        patch_notification_settings,
         payload,
         actor_id=operator.context.actor_id,
         actor_name=operator.context.actor_name,
