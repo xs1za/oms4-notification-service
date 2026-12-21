@@ -30,6 +30,11 @@ from app.offer_delivery import (
     notification_attempt_total,
     resolve_tracking_token,
 )
+from app.notification_settings import (
+    get_notification_setting_int,
+    get_notification_setting_str,
+    migrate_notification_settings,
+)
 from app.problem_events import METRICS_REGISTRY, EventProcessingError, register_problem_event
 from app.rabbitmq import create_connection, declare_channel_topology, publish_channel_command
 from app.settings import settings
@@ -270,7 +275,9 @@ class ChannelWorker:
                 }
                 self._publish(
                     command,
-                    delay_ms=settings.notification_provider_retry_delay_ms,
+                    delay_ms=get_notification_setting_int(
+                        "NOTIFICATION_PROVIDER_RETRY_DELAY_MS"
+                    ),
                 )
                 logger.warning(
                     "OMS5 delivery-link is unavailable; command returned to retry",
@@ -327,7 +334,9 @@ class ChannelWorker:
                     lease_expires_at = _as_utc(attempt.get("lease_expires_at"))
                     if lease_expires_at is not None and lease_expires_at > moment:
                         return "active_lease"
-                if int(attempt["send_count"]) >= settings.notification_max_send_attempts:
+                if int(attempt["send_count"]) >= get_notification_setting_int(
+                    "NOTIFICATION_MAX_SEND_ATTEMPTS"
+                ):
                     connection.execute(
                         """
                         UPDATE notification_attempts
@@ -370,7 +379,9 @@ class ChannelWorker:
                         result_action = ("fallback", fallback)
                     else:
                         lease_until = moment + timedelta(
-                            seconds=settings.notification_send_lease_seconds
+                            seconds=get_notification_setting_int(
+                                "NOTIFICATION_SEND_LEASE_SECONDS"
+                            )
                         )
                         updated = connection.execute(
                             """
@@ -610,7 +621,7 @@ class ChannelWorker:
         payload = row.get("notification_payload") or {}
         shift = payload.get("shift") if isinstance(payload.get("shift"), dict) else {}
         token = resolve_tracking_token(row)
-        base_url = settings.offer_link_base_url.rstrip("/")
+        base_url = get_notification_setting_str("OFFER_LINK_BASE_URL").rstrip("/")
         expires_at = _as_utc(row.get("expires_at"))
         return {
             "client_name": shift.get("client_name") or "",
@@ -678,14 +689,22 @@ class ChannelWorker:
                 elif result.status == "retryable_error":
                     send_count = int(attempt.get("send_count") or 0)
                     provider_retries_used = max(0, send_count - 1)
+                    max_send_attempts = get_notification_setting_int(
+                        "NOTIFICATION_MAX_SEND_ATTEMPTS"
+                    )
+                    max_provider_retries = get_notification_setting_int(
+                        "NOTIFICATION_PROVIDER_MAX_RETRIES"
+                    )
                     can_retry = (
-                        send_count < settings.notification_max_send_attempts
-                        and provider_retries_used < settings.notification_provider_max_retries
+                        send_count < max_send_attempts
+                        and provider_retries_used < max_provider_retries
                     )
                     if can_retry:
                         retry_delay_ms = max(
                             int(result.retry_after_seconds or 0) * 1000,
-                            int(settings.notification_provider_retry_delay_ms),
+                            get_notification_setting_int(
+                                "NOTIFICATION_PROVIDER_RETRY_DELAY_MS"
+                            ),
                         )
                         retry_at = now + timedelta(milliseconds=retry_delay_ms)
                         expires_at = _as_utc(notification.get("expires_at"))
@@ -860,7 +879,9 @@ class ChannelWorkerRunner:
                 self.worker._publish(
                     command,
                     retry_count=retry_count + 1,
-                    delay_ms=settings.notification_provider_retry_delay_ms,
+                    delay_ms=get_notification_setting_int(
+                        "NOTIFICATION_PROVIDER_RETRY_DELAY_MS"
+                    ),
                 )
             else:
                 self.worker._publish(command, retry_count=retry_count, dlq=True)
@@ -910,6 +931,7 @@ def run_channel_worker(channel_code: str, stop_event: threading.Event | None = N
     configure_logging()
     channel_storage.migrate()
     offer_delivery_storage.migrate()
+    migrate_notification_settings()
     runner = ChannelWorkerRunner(channel_code)
     if stop_event is not None:
         runner.stop_event = stop_event

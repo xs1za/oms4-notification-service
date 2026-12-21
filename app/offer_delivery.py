@@ -17,6 +17,7 @@ from prometheus_client import Counter
 from psycopg.types.json import Jsonb
 
 from app.channel_storage import channel_storage, sha256_hex, utcnow
+from app.notification_settings import get_notification_setting_int
 from app.problem_events import METRICS_REGISTRY, EventProcessingError, register_problem_event
 from app.settings import settings
 from app.stats import resolve_channels_in_tx
@@ -651,7 +652,11 @@ class OfferDeliveryStorage:
             ON CONFLICT (person_id, channel_code) DO UPDATE
             SET calculated_at = NULL
             """,
-            (person_id, channel_code, settings.notification_stats_window_days),
+            (
+                person_id,
+                channel_code,
+                get_notification_setting_int("NOTIFICATION_STATS_WINDOW_DAYS"),
+            ),
         )
 
     def _touch_last_backup(self, connection, person_id: int, channel_code: str, now: datetime) -> None:
@@ -665,7 +670,12 @@ class OfferDeliveryStorage:
             ON CONFLICT (person_id, channel_code) DO UPDATE
             SET last_backup_at = EXCLUDED.last_backup_at
             """,
-            (person_id, channel_code, settings.notification_stats_window_days, now),
+            (
+                person_id,
+                channel_code,
+                get_notification_setting_int("NOTIFICATION_STATS_WINDOW_DAYS"),
+                now,
+            ),
         )
 
     def _create_attempt(
@@ -786,9 +796,18 @@ class OfferDeliveryStorage:
 
         commands: list[tuple[str, dict[str, Any]]] = []
         created_channels: list[str] = []
+        max_active_attempts = max(
+            1,
+            min(
+                2,
+                get_notification_setting_int("NOTIFICATION_MAX_ACTIVE_ATTEMPTS"),
+            ),
+        )
         if expires_at > now:
             ordered_candidates = [primary] + ([backup] if backup else [])
             for channel_code in ordered_candidates:
+                if len(created_channels) >= max_active_attempts:
+                    break
                 binding_id = self._active_binding_id(connection, person_id, str(channel_code))
                 if binding_id is None:
                     continue
@@ -1039,7 +1058,14 @@ class OfferDeliveryStorage:
                     moment,
                 )
                 first_response_at = _as_utc(notification.get("first_response_at"))
-                grace = timedelta(seconds=max(0, settings.notification_attribution_grace_seconds))
+                grace = timedelta(
+                    seconds=max(
+                        0,
+                        get_notification_setting_int(
+                            "NOTIFICATION_ATTRIBUTION_GRACE_SECONDS"
+                        ),
+                    )
+                )
                 if first_response_at is not None and moment <= first_response_at + grace:
                     affected = self._attribute_response(
                         connection,
@@ -1146,7 +1172,14 @@ class OfferDeliveryStorage:
             ).fetchall()
         )
         active_count = sum(1 for row in attempts if row["status"] in {"queued", "sending"})
-        if active_count >= 2:
+        max_active_attempts = max(
+            1,
+            min(
+                2,
+                get_notification_setting_int("NOTIFICATION_MAX_ACTIVE_ATTEMPTS"),
+            ),
+        )
+        if active_count >= max_active_attempts:
             return None
         used_channels = {str(row["channel_code"]) for row in attempts}
         order = list((notification.get("payload") or {}).get("channel_order") or [])

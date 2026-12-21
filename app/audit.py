@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 AUDIT_EVENT_TYPE_ACTION = "problem_event_action"
 AUDIT_EVENT_TYPE_WORKER = "problem_event_worker_event"
+AUDIT_EVENT_TYPE_NOTIFICATION_SETTINGS = "notification_settings.updated"
 AUDIT_SCHEMA_VERSION = 1
 
 
@@ -58,6 +59,50 @@ def build_audit_event(
         "result": result,
         "processing_generation": processing_generation,
         "occurred_at": utc_iso(occurred_at),
+    }
+
+
+def build_notification_settings_audit_event(
+    *,
+    service: str,
+    actor_id: str,
+    actor_name: str | None,
+    trace_id: str | None,
+    occurred_at: datetime,
+    requested_keys: list[str],
+    changed_keys: list[str],
+    changes: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "audit_id": str(uuid4()),
+        "schema_version": AUDIT_SCHEMA_VERSION,
+        "event_type": AUDIT_EVENT_TYPE_NOTIFICATION_SETTINGS,
+        "service": service,
+        "problem_event_id": None,
+        "correlation_id": None,
+        "trace_id": trace_id or uuid4().hex,
+        "action_id": None,
+        "action": AUDIT_EVENT_TYPE_NOTIFICATION_SETTINGS,
+        "action_status": "finished",
+        "actor_id": actor_id,
+        "actor_name": actor_name,
+        "from_status": None,
+        "to_status": None,
+        "result": "applied",
+        "processing_generation": 0,
+        "occurred_at": utc_iso(occurred_at),
+        "requested_keys": list(requested_keys),
+        "changed_keys": list(changed_keys),
+        "changes": [
+            {
+                "key": item["key"],
+                "old_value": item.get("old_value"),
+                "new_value": item.get("new_value"),
+                "old_source": item.get("old_source"),
+                "new_source": item.get("new_source"),
+            }
+            for item in changes
+        ],
     }
 
 

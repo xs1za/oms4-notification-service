@@ -74,18 +74,19 @@ class CryptoAndResolutionTest(unittest.TestCase):
 
     def test_resolve_without_active_channels_is_empty(self):
         self.assertEqual(
-            resolve_channels_from_rows([], {}, None),
+            resolve_channels_from_rows([], {}, None, min_sample=3),
             {"primary": None, "backup": None, "fallback_order": []},
         )
 
     def test_resolve_preferred_primary_and_single_channel_backup_null(self):
         channels = [{"code": "email", "sort_order": 10}]
-        result = resolve_channels_from_rows(channels, {}, None)
+        result = resolve_channels_from_rows(channels, {}, None, min_sample=3)
         self.assertEqual(result, {"primary": "email", "backup": None, "fallback_order": []})
         result = resolve_channels_from_rows(
             [{"code": "email", "sort_order": 10}, {"code": "telegram", "sort_order": 20}],
             {},
             "telegram",
+            min_sample=3,
         )
         self.assertEqual(result["primary"], "telegram")
         self.assertEqual(result["backup"], "email")
@@ -95,7 +96,7 @@ class CryptoAndResolutionTest(unittest.TestCase):
             {"code": "email", "sort_order": 10},
             {"code": "telegram", "sort_order": 20},
         ]
-        result = resolve_channels_from_rows(channels, {}, "sms")
+        result = resolve_channels_from_rows(channels, {}, "sms", min_sample=3)
         self.assertEqual(result["primary"], "email")
         self.assertEqual(result["backup"], "telegram")
 

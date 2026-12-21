@@ -1,8 +1,9 @@
+import json
 import logging
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from fastapi import (
@@ -16,12 +17,28 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, EmailStr
 
-from app.auth import OperatorContext, get_operator_context, verify_user_token
+from app.auth import (
+    OperatorAccess,
+    OperatorContext,
+    get_operator_access,
+    get_operator_context,
+    resolve_operator_access,
+    verify_user_token,
+)
+from app.notification_settings import (
+    NotificationSettingsError,
+    get_notification_settings,
+    migrate_notification_settings,
+    notification_settings_patch_total,
+    patch_notification_settings,
+    refresh_cache_age_metrics,
+)
 from app.channel_storage import channel_storage
 from app.healthcheck.router import router as healthcheck_router
 from app.kafka import consume_events, publish_event
@@ -91,6 +108,35 @@ ProblemEventStatus = Literal[
 ]
 ProblemEventErrorType = Literal["technical", "business", "contract"]
 
+NOTIFICATION_SETTINGS_PATCH_OPENAPI: dict[str, Any] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "description": (
+                        "Map of notification setting keys to new values. "
+                        "A null value resets the setting to its default."
+                    ),
+                    "minProperties": 1,
+                    "additionalProperties": {
+                        "oneOf": [
+                            {"type": "integer"},
+                            {"type": "string"},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "example": {
+                    "NOTIFICATION_STATS_RECALC_BATCH": 200,
+                    "NOTIFICATION_STATS_MIN_SAMPLE": 5,
+                },
+            }
+        },
+    }
+}
+
 
 class EmailNotification(BaseModel):
     to: EmailStr
@@ -135,6 +181,19 @@ def handle_invalid_cursor(_request: Request, _exc: InvalidCursor) -> JSONRespons
     )
 
 
+@app.exception_handler(NotificationSettingsError)
+def handle_notification_settings_error(
+    _request: Request, exc: NotificationSettingsError
+) -> JSONResponse:
+    detail: dict[str, Any] = {"code": exc.code, "message": exc.message}
+    if exc.field is not None:
+        detail["field"] = exc.field
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": detail},
+    )
+
+
 @app.exception_handler(Exception)
 def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
     logger.exception("Unhandled problem event API error", exc_info=exc)
@@ -149,6 +208,7 @@ def metrics() -> Response:
     refresh_problem_event_metrics()
     channel_storage.refresh_metrics()
     refresh_stats_lag_metrics()
+    refresh_cache_age_metrics()
     return Response(content=generate_latest(METRICS_REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
@@ -240,6 +300,7 @@ def start_consumers() -> None:
     problem_event_store.migrate()
     channel_storage.migrate()
     offer_delivery_storage.migrate()
+    migrate_notification_settings()
     _background_threads.clear()
     _shutdown_event.clear()
     stop_event = _shutdown_event
@@ -281,6 +342,68 @@ def stop_consumers() -> None:
         if thread.is_alive():
             logger.warning("Background worker did not stop before grace timeout", extra={"worker": thread.name})
     _background_threads.clear()
+
+
+@app.get("/admin/notification-settings")
+def get_notification_settings_api(
+    _operator: Annotated[OperatorAccess, Depends(get_operator_access)],
+) -> dict[str, Any]:
+    return get_notification_settings()
+
+
+def _notification_settings_admin(
+    authorization: Annotated[str | None, Header()] = None,
+    x_operational_role: Annotated[str | None, Header()] = None,
+) -> OperatorAccess:
+    try:
+        access = resolve_operator_access(x_operational_role, authorization)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            notification_settings_patch_total.labels(result="unauthorized").inc()
+        elif exc.status_code == status.HTTP_403_FORBIDDEN:
+            notification_settings_patch_total.labels(result="forbidden").inc()
+        raise
+    if "administrator" not in access.roles:
+        notification_settings_patch_total.labels(result="forbidden").inc()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "administrator_role_required",
+                "message": "Administrator role is required",
+            },
+        )
+    return access
+
+
+@app.patch(
+    "/admin/notification-settings",
+    openapi_extra=NOTIFICATION_SETTINGS_PATCH_OPENAPI,
+)
+async def patch_notification_settings_api(
+    operator: Annotated[OperatorAccess, Depends(_notification_settings_admin)],
+    trace_id: Annotated[str, Depends(get_request_trace_id)],
+    request: Request,
+) -> dict[str, Any]:
+    raw_payload = await request.body()
+    if not raw_payload:
+        payload = None
+    else:
+        try:
+            payload = json.loads(raw_payload)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            notification_settings_patch_total.labels(result="invalid_setting").inc()
+            raise NotificationSettingsError(
+                "invalid_setting",
+                "PATCH body must be a valid JSON object",
+                field="body",
+            ) from exc
+    return await run_in_threadpool(
+        patch_notification_settings,
+        payload,
+        actor_id=operator.context.actor_id,
+        actor_name=operator.context.actor_name,
+        trace_id=trace_id,
+    )
 
 
 @app.get("/admin/problem-events")

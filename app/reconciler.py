@@ -5,6 +5,10 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.notification_settings import (
+    get_notification_setting_int,
+    migrate_notification_settings,
+)
 from app.offer_delivery import (
     _as_utc,
     _command_for_attempt,
@@ -108,7 +112,7 @@ class OfferDeliveryReconciler:
                     """,
                     (
                         moment,
-                        int(settings.offer_url_retention_days),
+                        int(get_notification_setting_int("OFFER_URL_RETENTION_DAYS")),
                         moment,
                     ),
                 )
@@ -207,7 +211,9 @@ class OfferDeliveryReconciler:
                             channel=str(item["channel_code"]), status="cancelled"
                         ).inc()
                         continue
-                    if int(item["send_count"] or 0) < settings.notification_max_send_attempts:
+                    if int(item["send_count"] or 0) < get_notification_setting_int(
+                        "NOTIFICATION_MAX_SEND_ATTEMPTS"
+                    ):
                         connection.execute(
                             """
                             UPDATE notification_attempts
@@ -285,6 +291,7 @@ def main() -> None:
     configure_logging()
     channel_storage.migrate()
     offer_delivery_storage.migrate()
+    migrate_notification_settings()
     stop_event = threading.Event()
     run_reconciler(stop_event)
 

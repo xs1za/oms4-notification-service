@@ -15,6 +15,7 @@ os.environ.setdefault(
 )
 
 from app.channel_storage import ChannelStorage, encrypt_value, sha256_hex  # noqa: E402
+from app.notification_settings import migrate_notification_settings  # noqa: E402
 from app.notification_storage import NotificationStorage  # noqa: E402
 from app.offer_delivery import (  # noqa: E402
     OfferDeliveryStorage,
@@ -40,6 +41,7 @@ def migrate_all() -> None:
     ProblemEventStore().migrate()
     ChannelStorage().migrate()
     OfferDeliveryStorage().migrate()
+    migrate_notification_settings()
 
 
 def new_person_id() -> int:
