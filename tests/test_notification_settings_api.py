@@ -436,6 +436,7 @@ class NotificationSettingsApiValidationTest(unittest.TestCase):
         )
 
     def test_malformed_json_uses_notification_settings_error_contract(self):
+        before = _patch_metric("invalid_setting")
         with mock.patch(
             "app.main.patch_notification_settings",
             side_effect=AssertionError("handler must not run"),
@@ -456,6 +457,35 @@ class NotificationSettingsApiValidationTest(unittest.TestCase):
                 }
             },
         )
+        self.assertEqual(_patch_metric("invalid_setting"), before + 1)
+
+    def test_malformed_json_still_checks_authentication_and_role_first(self):
+        before = _patch_metric("invalid_setting")
+        with (
+            mock.patch.object(settings, "ops_auth_mode", "oms1_jwt"),
+            mock.patch("app.auth._fetch_jwks", return_value=self.jwks),
+        ):
+            missing_token = self.client.patch(
+                SETTINGS_URL,
+                content="{bad",
+                headers={"Content-Type": "application/json"},
+            )
+            manager = self.client.patch(
+                SETTINGS_URL,
+                content="{bad",
+                headers={
+                    "Authorization": f"Bearer {_token(['manager'])}",
+                    "Content-Type": "application/json",
+                },
+            )
+
+        self.assertEqual(missing_token.status_code, 401)
+        self.assertEqual(missing_token.json()["detail"]["code"], "invalid_token")
+        self.assertEqual(manager.status_code, 403)
+        self.assertEqual(
+            manager.json()["detail"]["code"], "administrator_role_required"
+        )
+        self.assertEqual(_patch_metric("invalid_setting"), before)
 
 
 class NotificationSettingsApiMetricsTest(unittest.TestCase):

@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 import time
@@ -13,12 +14,10 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
-    RequestValidationError,
     Response,
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, EmailStr
@@ -163,26 +162,6 @@ def handle_notification_settings_error(
         status_code=exc.status_code,
         content={"detail": detail},
     )
-
-
-@app.exception_handler(RequestValidationError)
-async def handle_request_validation_error(
-    request: Request, exc: RequestValidationError
-) -> JSONResponse:
-    if request.url.path.endswith("/admin/notification-settings") and any(
-        error.get("type") == "json_invalid" for error in exc.errors()
-    ):
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={
-                "detail": {
-                    "code": "invalid_setting",
-                    "message": "PATCH body must be a valid JSON object",
-                    "field": "body",
-                }
-            },
-        )
-    return await request_validation_exception_handler(request, exc)
 
 
 @app.exception_handler(Exception)
@@ -367,11 +346,24 @@ def _notification_settings_admin(
 
 
 @app.patch("/admin/notification-settings")
-def patch_notification_settings_api(
+async def patch_notification_settings_api(
     operator: Annotated[OperatorAccess, Depends(_notification_settings_admin)],
     trace_id: Annotated[str, Depends(get_request_trace_id)],
-    payload: Any = Body(default=None),
+    request: Request,
 ) -> dict[str, Any]:
+    raw_payload = await request.body()
+    if not raw_payload:
+        payload = None
+    else:
+        try:
+            payload = json.loads(raw_payload)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            notification_settings_patch_total.labels(result="invalid_setting").inc()
+            raise NotificationSettingsError(
+                "invalid_setting",
+                "PATCH body must be a valid JSON object",
+                field="body",
+            ) from exc
     return patch_notification_settings(
         payload,
         actor_id=operator.context.actor_id,
